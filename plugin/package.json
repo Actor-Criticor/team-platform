@@ -1,0 +1,46 @@
+{
+  "name": "dsh-plugin-team-platform",
+  "version": "0.3.0",
+  "description": "团队协作平台：左侧「团队」面板驱动 teamd 启停，按工作区给会话注入身份卡与原生团队工具。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": {
+      "default": "./index.js"
+    },
+    "./client": {
+      "default": "./client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib/",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "team-platform"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "license": "MIT",
+  "author": "",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OWNER/team-platform.git"
+  },
+  "homepage": "https://github.com/OWNER/team-platform#readme",
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.2.0-rc.2"
+  }
+}

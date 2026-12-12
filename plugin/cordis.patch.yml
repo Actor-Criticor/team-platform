@@ -1,0 +1,25 @@
+# ============================================================================
+# dsh-plugin-team-platform —— DSH bundle patch
+# ============================================================================
+# 安装：
+#   dsh plugin --profile web add link:"D:\Desktop\DSH_work\AI协作共享平台\team-platform\plugin"
+#
+# 只注册宿主侧插件本体。**不要再另外注册 mcp-team-platform**：
+# 团队工具现在是插件注册到 agent 作用域上的原生工具，不是全局 MCP。
+# 全局 MCP 会让所有会话都多出一堆工具，正是这次重构要消灭的问题。
+#
+# 二级开关不在这里——它落在每个工作区目录的 `.team/enabled` 标记文件上，
+# 由左侧「团队」面板控制。这样开关状态跟着项目目录走，换机器也在。
+# ============================================================================
+
+- insert:
+    - id: team-platform
+      name: dsh-plugin-team-platform
+      config:
+        enabled: true
+        # teamd 监听端口；一期一个端口对应一个启用中的工作区
+        port: 7788
+        order: 120
+        includeInbox: true
+        capture: true
+        maxCardChars: 2000

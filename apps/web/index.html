@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>团队协作工作台</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <!-- 未加入项目 -->
+    <section id="welcome" class="welcome hidden">
+      <div class="welcome-card">
+        <div class="brand-line"><span class="dot"></span><strong>团队协作</strong></div>
+        <p class="muted">建项目当队长，或粘贴队友给的邀请包加入。加入前先确认项目名，避免误入。</p>
+        <div class="welcome-grid">
+          <div class="pane">
+            <div class="pane-head"><h2>新建项目</h2></div>
+            <div class="pane-body">
+              <label class="field">项目名<input id="new-project-name" placeholder="2026 数模国赛" /></label>
+              <label class="field">我的显示名<input id="new-display-name" placeholder="张三·建模" /></label>
+              <button id="btn-create" class="btn primary">创建并生成邀请包</button>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="pane-head"><h2>加入项目</h2></div>
+            <div class="pane-body">
+              <label class="field">邀请包<textarea id="invite-text" rows="3" placeholder="TEAM1:..."></textarea></label>
+              <label class="field">我的显示名<input id="join-display-name" placeholder="李四·代码" /></label>
+              <div class="row">
+                <button id="btn-preview-invite" class="btn ghost">先看项目名</button>
+                <button id="btn-join" class="btn primary">确认加入</button>
+              </div>
+              <p id="invite-preview" class="muted"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 工作台 -->
+    <div id="app" class="app hidden">
+      <header class="topbar">
+        <div class="top-left">
+          <span class="dot" id="conn-dot"></span>
+          <strong class="project-name" id="project-name">—</strong>
+          <span class="muted" id="online-text">在线 0/0</span>
+        </div>
+        <div class="top-right">
+          <div class="chips" id="presence-chips">
+            <button class="chip" data-presence="present">正常</button>
+            <button class="chip" data-presence="busy">繁忙</button>
+            <button class="chip" data-presence="away">离线</button>
+          </div>
+          <span class="divider"></span>
+          <button id="btn-refresh" class="btn ghost">刷新</button>
+          <button id="btn-pull" class="btn ghost">更新仓库</button>
+          <button id="btn-repo" class="btn ghost" title="查看/更换仓库在本机的位置">仓库位置</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <!-- 左半 -->
+        <div class="left-half">
+          <!-- 上 1/4：提交工作区 -->
+          <section class="pane commit-pane">
+            <div class="pane-head">
+              <h2>提交</h2>
+              <span class="muted" id="changes-count">0</span>
+              <span class="spacer"></span>
+              <button id="btn-commit-pick" class="btn tiny">+ 选择文件</button>
+              <button id="btn-commit-all" class="btn tiny">加入全部改动</button>
+              <button id="btn-commit-clear" class="btn tiny">清空</button>
+            </div>
+            <div id="commit-queue" class="list scroll"></div>
+            <div class="commit-foot">
+              <input id="commit-message" placeholder="提交说明（选填）" />
+              <div class="dropdown" id="reviewer-dropdown">
+                <button id="reviewer-button" class="btn dropdown-button">审批人：无</button>
+                <div id="reviewer-menu" class="dropdown-menu hidden"></div>
+              </div>
+              <button id="btn-submit" class="btn primary">提交</button>
+            </div>
+          </section>
+
+          <!-- 下：算力 + 成员（算力占 3/5） -->
+          <div class="bottom-row">
+            <section class="pane compute-pane">
+              <div class="pane-head">
+                <h2>算力</h2>
+                <span class="muted" id="compute-state">未启用</span>
+                <span class="spacer"></span>
+                <button id="btn-compute-toggle" class="btn tiny">启用</button>
+              </div>
+              <div id="compute-body" class="list scroll"></div>
+            </section>
+            <section class="pane members-pane">
+              <div class="pane-head">
+                <h2>成员</h2>
+                <span class="muted" id="members-count">0 人在线</span>
+              </div>
+              <div id="member-list" class="list scroll"></div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 右半：消息（含变动日志） -->
+        <section class="pane message-pane">
+          <div class="pane-head">
+            <h2>消息</h2>
+            <span class="badge" id="unread-badge">0</span>
+            <span class="spacer"></span>
+            <button id="btn-read-all" class="btn tiny">全部已读</button>
+            <button id="btn-delete-read" class="btn tiny">删除已读</button>
+          </div>
+          <div id="message-list" class="list scroll"></div>
+          <div class="log-divider"></div>
+          <div id="change-log" class="list scroll"></div>
+        </section>
+      </main>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- 通用弹层：确认 / 填参数 -->
+      <div id="modal" class="modal hidden">
+        <div class="modal-card">
+          <div class="modal-title" id="modal-title">—</div>
+          <div class="modal-body" id="modal-body"></div>
+          <div class="modal-foot">
+            <button id="modal-cancel" class="btn ghost">取消</button>
+            <button id="modal-confirm" class="btn primary">确定</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 文件选择器 -->
+      <div id="picker" class="modal hidden">
+        <div class="modal-card picker-card">
+          <div class="modal-title">选择要提交的文件</div>
+          <div class="picker-bar">
+            <button id="picker-up" class="btn tiny ghost">上一级</button>
+            <span id="picker-path" class="picker-path">/</span>
+            <span class="spacer"></span>
+            <button id="picker-mkdir" class="btn tiny ghost">新建文件夹</button>
+            <span class="muted" id="picker-selected">已选 0 个</span>
+          </div>
+          <div id="picker-list" class="list scroll picker-list"></div>
+          <div class="modal-foot">
+            <button id="picker-cancel" class="btn ghost">取消</button>
+            <button id="picker-confirm" class="btn primary">加入提交队列</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "team-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "面向 3–5 人竞赛团队的 AI 协作平台：文件交流 + 可选算力调配（零 npm 依赖，Node 直接运行 .ts）",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node apps/teamd/main.ts",
+    "hub": "node packages/hub/main.ts",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "test:unit": "node --test \"tests/unit/*.test.ts\"",
+    "test:integration": "node --test \"tests/integration/*.test.ts\""
+  }
+}

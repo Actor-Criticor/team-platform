@@ -1,0 +1,140 @@
+# team-platform
+
+面向 3–5 人竞赛团队的 AI 协作平台：**文件交流（主干快照 + 冲突可见）+ 可选算力调配（租约制）**，把「谁改了哪个文件、以什么版本、为什么这样改」变成可追溯的数据。
+
+零 npm 依赖，Node 直接跑 `.ts`（22.18+，类型擦除）。平台侧 LLM 调用 = 0：身份卡、未读摘要、台账抽取全部是模板与规则。
+
+代码结构导航见 [`docs/代码地图.md`](docs/代码地图.md)。
+
+## 快速开始
+
+```powershell
+node --version                 # 需要 >= 22.18
+npm run start                  # 起本机 teamd，默认 http://127.0.0.1:7788
+npm run hub                    # 起中转 Hub，默认 7301（可选，跨机才需要）
+npm test                       # 全量测试
+```
+
+或者直接跑 `start-all.cmd`（起 hub + teamd）。
+
+首次启动会在 `<dataDir>/work/.team/` 建库与对象库；`dataDir` 默认在用户目录下的 `~/.team-platform/`。
+
+## 三分钟走一遍
+
+1. `npm run start`，浏览器开 `http://127.0.0.1:7788` 就是工作台（建项目、粘贴邀请包、看变更、提交、审批）。
+2. 主节点建项目 → 生成邀请包 → 队友在另一台机器 `POST /api/join`。
+3. 队友改文件 → `POST /api/projects/:pid/submit`：能自动合的直接进主干，冲突返回 409 并生成冲突记录，主干保留先到版本。
+4. 队长在工作台 approve / reject / resolve，冲突裁决前会先把暂存清单里缺的文件从 Hub 拉齐，拉不到就拒绝写主干（`BLOB_MISSING`）。
+
+
+## 作为 DSH 插件安装
+
+本仓库包含一个 DSH 插件包：`plugin/`（包名 `dsh-plugin-team-platform`）。它把「团队」面板挂到 DSH 侧边栏，按工作区自动拉起 teamd，并给该工作区的会话注入身份卡与 `team_*` 原生工具。
+
+**DSH 0.2.0-rc.2 没有应用内插件商店**，安装方式是在终端里把插件装进 profile：
+
+```bash
+# 从 npm 安装（先发布 / 或使用私有 registry）
+dsh plugin --profile web add dsh-plugin-team-platform
+
+# 从本地目录安装（尚未发布时）
+dsh plugin --profile web add file:/绝对路径/team-platform/plugin
+
+# 从打包好的 tarball 安装
+dsh plugin --profile web add file:/绝对路径/dsh-plugin-team-platform-0.3.0.tgz
+```
+
+装完后确认 profile 的 `package.json` 里 `dsh.profile.bundles` 包含 `dsh-plugin-team-platform`，然后**重启 DSH**。
+
+> 只有 `web`（桌面 Web UI）profile 带客户端 UI；headless / sdk profile 只能用工具面，看不到工作台面板。
+
+## 传到 GitHub
+
+```bash
+git init
+git add .
+git commit -m "team-platform v0.3.0"
+git branch -M main
+git remote add origin https://github.com/<你的账号>/team-platform.git
+git push -u origin main
+```
+
+发布插件到 npm：`cd plugin && npm publish`（需要先 `npm login` 并确认包名可用）。
+
+## 目录
+
+```
+packages/
+  platform/   文件、进程、时钟、网络等系统能力（唯一允许碰 fs/os/child_process 的层）
+  protocol/   类型、事件常量、契约接口、事件校验
+  core/       事件日志后的 SQLite、CAS、清单、合并、工作副本、提交、分类、台账
+  sync/       Lamport、事件日志、blob 同步、在场、Hub 客户端
+  hub/        中转服务器（只转发与存储，不做业务裁决）
+  compute/    算力：状态机、贪心匹配、租约、协商、执行器（可整目录删除）
+apps/
+  teamd/      本机守护进程
+    main.ts         组装与生命周期（唯一入口）
+    config.ts       本机配置、身份密钥、CLI 覆盖
+    binding.ts      项目 ↔ 工作区绑定（.team/project.json）
+    projector.ts    事件 → 本地状态回放
+    invite.ts       邀请包编解码
+    snapshot.ts     主干 → 工作副本落地
+    tool-registry.ts HTTP 侧共用工具表
+    http.ts         REST + SSE 路由
+    static.ts       工作台静态资源
+  web/        工作台静态页
+plugin/       DSH 插件（独立包，零依赖）
+  index.js         编排：会话归属判定 → 注入身份卡 + 注册原生工具；面板开关
+  lib/binding.js   .team/enabled 与 .team/project.json 的判定
+  lib/teamd.js     teamd 进程启停与接管
+  lib/tools.js     七个 team_* 原生工具（作用域注册，不是 MCP）
+  lib/card.js      身份卡构造与转义
+  lib/routes.js    面板用的两条 Host 路由
+  client.js        手写浏览器 bundle：左侧「团队」面板 + 工作台 iframe
+tests/        unit / integration
+docs/contracts/      四份契约：数据模型、协议、团队工具、DSH 挂点
+docs/change-requests/ 接口变更记录
+docs/代码地图.md      模块职责、数据流、改动指引、已知债务
+```
+
+## 关键约定
+
+- **事件排序只认 `(lamport, origin)`**，`createdAt` 仅展示；同一节点 lamport 单调递增。
+- **清单与文件块共用内容寻址对象库**，所以清单能像 blob 一样过 Hub；`snapshotId` 只由 `{parent, author, message, files}` 决定（幂等）。
+- **冲突绝不静默覆盖**：冲突只发生在提交方本地时，队长也能裁决——`submit.requested` / `conflict.detected` 事件里内嵌清单，接收端据此补拉缺失 blob。
+- **无本地改动才推进基线**：`pull` 先重扫，确认工作副本与主干一致才 `setBase`，避免把改动「洗」掉。
+- **算力可整块摘除**：删掉 `packages/compute` 后核心功能照常，`/api/compute/*` 退化为 404（有集成测试守这条）。
+- **只有 `packages/platform` 可以 import `fs`/`os`/`child_process`**，`core` 不 import `compute`，`protocol` 不反向依赖——边界测试守着。
+- **插件注入必须注册在 `agent.ctx` 作用域**（DSH 的 `AssembleContext` 没有 agent 字段），详见 `docs/contracts/04-dsh-hooks.md`。
+- **团队工具必须注册在 `agent.ctx.tools` 作用域**，只对"cwd 落在已启用工作区"的会话可见；**不要**退回全局 MCP，否则所有会话都会被污染。
+- **项目归属跟着目录走**：项目身份存在 `<工作区>/.team/project.json`，全局 `config.json` 只留设备身份、端口、Hub。
+
+## 工作区模型（二级开关）
+
+一级开关 = 这个 bundle 在 DSH Plugins 页里是否启用。
+二级开关 = `<工作区>/.team/enabled` 标记文件，由左侧「团队」面板控制。
+
+打开二级开关后：
+- 插件自动拉起 teamd（端口 7788），面板里直接是工作台；
+- 该工作区（含子目录）下的**所有会话**自动带身份卡与 `team_*` 工具；
+- 其他工作区的会话**完全干净**——没有工具、没有注入。
+
+一期只支持同一时刻一个工作区启用；多工作区并发见代码地图债务 D-7。
+
+## 文档
+
+- `docs/代码地图.md`：模块职责、数据流、**改哪里该动哪个文件**、已知债务
+- `docs/contracts/01-data-model.md`：SQLite 表、对象库布局、目录结构
+- `docs/contracts/02-protocol.md`：事件类型、Hub 中转、teamd HTTP API、错误码
+- `docs/contracts/03-tools.md`：团队工具（原生作用域注册）与面板接口
+- `docs/contracts/04-dsh-hooks.md`：工作区判定、注入/采集契约、fail-open 规则、进程生命周期
+- `docs/change-requests/CR-001-interface-supplements.md`：接口补充与原因
+- `docs/change-requests/CR-002-workspace-model-and-native-tools.md`：工作区模型 + 工具改原生注册（废弃 MCP）
+- `docs/change-requests/CR-003-teamd-hang-fix.md`：teamd 卡死修复（监听自激循环 + 状态接口重扫）
+
+## 已知限制
+
+- Windows 不支持挂起进程，`platform/process.ts` 的 `suspendProcess` 直接抛 `SUSPEND_UNSUPPORTED`（算力模块会据此降级）。
+- 行级合并的 LCS 上限 4000 行，超过即退化为「整文件冲突」，交人裁决。
+- 跨平台只在 Windows 上跑过自动化测试（Mac/中文文件名/超长路径/Word 占用属手工验证项）。
+- `packages/core/store.ts`、`submit.ts` 与 `apps/teamd/http.ts` 仍是较大单文件，拆分计划见代码地图的「已知债务」。

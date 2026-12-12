@@ -1,0 +1,17 @@
+# 运行时数据
+.team/
+.team-data/
+logs/
+.logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+node_modules/
+dist/
+
+# 临时文件
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db
