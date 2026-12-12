@@ -37,9 +37,9 @@
   "author": "",
   "repository": {
     "type": "git",
-    "url": "https://github.com/OWNER/team-platform.git"
+    "url": "https://github.com/Actor-Criticor/team-platform.git"
   },
-  "homepage": "https://github.com/OWNER/team-platform#readme",
+  "homepage": "https://github.com/Actor-Criticor/team-platform#readme",
   "peerDependencies": {
     "@deepseek-ai/dsh": ">=0.2.0-rc.2"
   }
