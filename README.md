@@ -33,7 +33,15 @@ npm test                       # 全量测试
 
 插件包是**自包含**的：打包时会把 teamd 运行时（`apps/` + `packages/`）一起塞进 `plugin/runtime/`，所以别人只需要这一个 tgz，不需要 clone 本仓库。
 
-**DSH 0.2.0-rc.2 没有应用内插件商店**，安装方式是在终端里把插件装进 profile。
+**DSH 应用内「添加插件」弹窗**可以装，但它是**输入式安装器**（不是商店，不能搜索）：只接受「npm 包名 / GitHub 仓库地址 / 本地目录路径」三种来源。
+
+- **GitHub 地址（最省事，仓库必须是公开的）**：本插件单独发布在
+  [dsh-plugin-team-platform（独立仓库）](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，
+  在弹窗里粘贴 `https://github.com/Actor-Criticor/dsh-plugin-team-platform` → 安装 → 重启 DSH。
+- **本地目录**：把 `dsh-plugin-team-platform-0.3.1.tgz` 解压后，粘贴解压出来的 `package` 目录路径。
+- **npm 包名**：插件发布到 npm 后，直接输入 `dsh-plugin-team-platform`（弹窗里的「安装源」只对这种方式生效）。
+
+不习惯用弹窗的话，命令行安装方式如下。
 
 ### 给别人装（最简单：发一个 tgz）
 
