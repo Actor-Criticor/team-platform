@@ -53,7 +53,7 @@ import { exists, probeTeamd, requestJson, appendLine, readTailLines } from './li
 export const name = 'team-platform';
 
 /** 插件版本；浏览器面板会显示它，用来确认"看到的是不是新包"。 */
-export const PLUGIN_VERSION = '0.3.1';
+export const PLUGIN_VERSION = '0.3.2';
 
 /** 需要的服务。`tools` 用来做作用域注册；缺了就不激活。 */
 export const inject = ['systemPrompt', 'tools'];
@@ -100,6 +100,8 @@ const DEFAULT_CONFIG = {
   capture: true,
   /** 卡片长度预算（字符）。 */
   maxCardChars: 2000,
+  /** 可选：指定用来跑 teamd 的 node 可执行文件（Electron/多版本 Node 时用）。 */
+  nodePath: '',
   /** DSH 启动时是否自动把已启用工作区的 teamd 拉起来（测试里会关掉）。 */
   autoResume: true,
   /** 失败时的诊断日志（按原因 60s 节流）。 */
@@ -199,6 +201,7 @@ export function apply(ctx, rawConfig) {
   const repoPath = resolveRuntimeRepoPath(config);
   const warn = makeDiagnostics(config);
   const supervisor = new TeamdSupervisor({
+    nodePath: typeof config.nodePath === 'string' ? config.nodePath : '',
     repoPath,
     port: Number(config.port) || DEFAULT_CONFIG.port,
     dataDir: typeof config.dataDir === 'string' ? config.dataDir : undefined,

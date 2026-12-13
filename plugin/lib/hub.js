@@ -14,6 +14,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { exists } from './util.js';
+import { checkNodeVersion, resolveNodeBinary } from './node-bin.js';
 
 /** 等待 Hub 就绪的最长时间。 */
 const START_TIMEOUT_MS = 10_000;
@@ -29,6 +30,8 @@ export class HubSupervisor {
    */
   constructor(options) {
     this.repoPath = options.repoPath;
+    this.nodeBinary = resolveNodeBinary(options);
+    this.nodeVersion = checkNodeVersion(this.nodeBinary);
     this.port = Number(options.port) || 7301;
     this.endpoint = `http://127.0.0.1:${this.port}`;
     this.log = options.log ?? (() => {});
@@ -82,7 +85,10 @@ export class HubSupervisor {
     this.adopted = false;
     let child;
     try {
-      child = spawn(process.execPath, [entry, '--port', String(this.port)], {
+      if (this.nodeVersion.ok !== true) {
+        return { ok: false, error: this.nodeVersion.error ?? 'Node 环境不可用' };
+      }
+      child = spawn(this.nodeBinary, [entry, '--port', String(this.port)], {
         cwd: this.repoPath,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,

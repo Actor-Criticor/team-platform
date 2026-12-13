@@ -18,6 +18,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { exists, probeTeamd } from './util.js';
+import { checkNodeVersion, resolveNodeBinary } from './node-bin.js';
 
 /** 等待 teamd 就绪的最长时间（首次启动要建目录、开库，给足裕量）。 */
 const START_TIMEOUT_MS = 20_000;
@@ -35,6 +36,9 @@ export class TeamdSupervisor {
    */
   constructor(options) {
     this.repoPath = options.repoPath;
+    /** 真正用来跑 teamd 的 node（Electron 里 process.execPath 是 electron.exe，不能用） */
+    this.nodeBinary = resolveNodeBinary(options);
+    this.nodeVersion = checkNodeVersion(this.nodeBinary);
     this.port = Number(options.port) || 7788;
     /** 自定义数据目录（身份、配置、日志）；缺省用 teamd 自己的默认 `~/.team-platform`。 */
     this.dataDir = typeof options.dataDir === 'string' && options.dataDir !== '' ? options.dataDir : null;
@@ -132,7 +136,10 @@ export class TeamdSupervisor {
       const args = [];
       if (this.dataDir !== null) args.push('--data', this.dataDir);
       args.push('--workspace', workspaceDir, '--port', String(this.port));
-      child = spawn(process.execPath, [entry, ...args], {
+      if (this.nodeVersion.ok !== true) {
+        return { ok: false, error: this.nodeVersion.error ?? 'Node 环境不可用' };
+      }
+      child = spawn(this.nodeBinary, [entry, ...args], {
         cwd: this.repoPath,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
