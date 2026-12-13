@@ -77,7 +77,9 @@ export class HubSupervisor {
   }
 
   async spawnHub() {
-    const entry = path.join(this.repoPath, 'packages', 'hub', 'main.ts');
+    const entryTs = path.join(this.repoPath, 'packages', 'hub', 'main.ts');
+    const entryJs = path.join(this.repoPath, 'packages', 'hub', 'main.js');
+    const entry = exists(entryTs) ? entryTs : entryJs;
     if (!exists(entry)) {
       return { ok: false, error: `找不到 Hub 入口：${entry}` };
     }

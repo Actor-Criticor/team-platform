@@ -123,7 +123,10 @@ export class TeamdSupervisor {
 
   /** 启动子进程并等待健康检查通过。 */
   async spawnFor(workspaceDir) {
-    const entry = path.join(this.repoPath, 'apps', 'teamd', 'main.ts');
+    const entryTs = path.join(this.repoPath, 'apps', 'teamd', 'main.ts');
+    const entryJs = path.join(this.repoPath, 'apps', 'teamd', 'main.js');
+    // 仓库内开发是 .ts；打包安装的 runtime 已预编译成 .js
+    const entry = exists(entryTs) ? entryTs : entryJs;
     if (!exists(entry)) {
       return { ok: false, error: `找不到 teamd 入口：${entry}` };
     }

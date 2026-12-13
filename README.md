@@ -38,21 +38,21 @@ npm test                       # 全量测试
 - **GitHub 地址（最省事，仓库必须是公开的）**：本插件单独发布在
   [dsh-plugin-team-platform（独立仓库）](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，
   在弹窗里粘贴 `https://github.com/Actor-Criticor/dsh-plugin-team-platform` → 安装 → 重启 DSH。
-- **本地目录**：把 `dsh-plugin-team-platform-0.3.1.tgz` 解压后，粘贴解压出来的 `package` 目录路径。
+- **本地目录**：把 `dsh-plugin-team-platform-0.3.3.tgz` 解压后，粘贴解压出来的 `package` 目录路径。
 - **npm 包名**：插件发布到 npm 后，直接输入 `dsh-plugin-team-platform`（弹窗里的「安装源」只对这种方式生效）。
 
 不习惯用弹窗的话，命令行安装方式如下。
 
 ### 给别人装（最简单：发一个 tgz）
 
-把 `dsh-plugin-team-platform-0.3.1.tgz` 发给对方（在 `dist/` 或用 `cd plugin && npm pack` 生成），对方在自己的电脑上执行：
+把 `dsh-plugin-team-platform-0.3.3.tgz` 发给对方（在 `dist/` 或用 `cd plugin && npm pack` 生成），对方在自己的电脑上执行：
 
 ```bash
 # Windows（路径换成实际位置）
-dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.3.1.tgz
+dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.3.3.tgz
 
 # macOS / Linux
-dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.3.1.tgz
+dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.3.3.tgz
 ```
 
 然后**重启 DSH**，左侧会出现「团队」图标。点开 → 选择/打开工作区 → 打开二级开关即可（首次会让你建项目或粘贴邀请包）。

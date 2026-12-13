@@ -960,7 +960,8 @@ function hostName(): string {
 function isEntryPoint(): boolean {
   const entry = process.argv[1] ?? '';
   const normalized = entry.replaceAll('\\', '/');
-  return normalized.endsWith('apps/teamd/main.ts');
+  // 仓库里直接跑 .ts；打包后的 runtime 是预编译 .js，两种都算入口
+  return normalized.endsWith('apps/teamd/main.ts') || normalized.endsWith('apps/teamd/main.js');
 }
 
 if (isEntryPoint()) {
