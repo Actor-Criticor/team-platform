@@ -31,22 +31,49 @@ npm test                       # 全量测试
 
 本仓库包含一个 DSH 插件包：`plugin/`（包名 `dsh-plugin-team-platform`）。它把「团队」面板挂到 DSH 侧边栏，按工作区自动拉起 teamd，并给该工作区的会话注入身份卡与 `team_*` 原生工具。
 
-**DSH 0.2.0-rc.2 没有应用内插件商店**，安装方式是在终端里把插件装进 profile：
+插件包是**自包含**的：打包时会把 teamd 运行时（`apps/` + `packages/`）一起塞进 `plugin/runtime/`，所以别人只需要这一个 tgz，不需要 clone 本仓库。
+
+**DSH 0.2.0-rc.2 没有应用内插件商店**，安装方式是在终端里把插件装进 profile。
+
+### 给别人装（最简单：发一个 tgz）
+
+把 `dsh-plugin-team-platform-0.3.1.tgz` 发给对方（在 `dist/` 或用 `cd plugin && npm pack` 生成），对方在自己的电脑上执行：
 
 ```bash
-# 从 npm 安装（先发布 / 或使用私有 registry）
-dsh plugin --profile web add dsh-plugin-team-platform
+# Windows（路径换成实际位置）
+dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.3.1.tgz
 
-# 从本地目录安装（尚未发布时）
-dsh plugin --profile web add file:/绝对路径/team-platform/plugin
-
-# 从打包好的 tarball 安装
-dsh plugin --profile web add file:/绝对路径/dsh-plugin-team-platform-0.3.0.tgz
+# macOS / Linux
+dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.3.1.tgz
 ```
 
-装完后确认 profile 的 `package.json` 里 `dsh.profile.bundles` 包含 `dsh-plugin-team-platform`，然后**重启 DSH**。
+然后**重启 DSH**，左侧会出现「团队」图标。点开 → 选择/打开工作区 → 打开二级开关即可（首次会让你建项目或粘贴邀请包）。
+
+对方的机器上需要：**DSH ≥ 0.2.0-rc.2（web profile）+ Node ≥ 24**。团队工具与工作台由插件自带的 runtime 跑，不需要额外安装 team-platform。
+
+### 其他安装方式
+
+```bash
+# 从 npm 安装（发布后）
+dsh plugin --profile web add dsh-plugin-team-platform
+
+# 从本地目录安装（开发/调试用，需要在仓库内）
+dsh plugin --profile web add file:/绝对路径/team-platform/plugin
+
+# 从源码仓库安装（先 clone 仓库，再本地目录安装）
+git clone https://github.com/Actor-Criticor/team-platform.git
+dsh plugin --profile web add file:/path/to/team-platform/plugin
+```
+
+装完后确认 profile 的 `package.json` 里 `dsh.profile.bundles` 包含 `dsh-plugin-team-platform`。
 
 > 只有 `web`（桌面 Web UI）profile 带客户端 UI；headless / sdk profile 只能用工具面，看不到工作台面板。
+
+### 多人协作时要注意
+
+- **每个人都要装插件**：工作台和各人的 teamd 都在各自电脑上跑，插件只负责把本机团队环境拉起来。
+- **Hub 要互通**：跨机协作时 Hub 默认在本机 7301 端口；不在同一台机器/局域网时，需要把项目里的 Hub 地址配置成彼此可达的地址（同一局域网最省事）。
+- **邀请包加入**：建项目的人生成邀请包，其他人通过工作台上的「加入项目」粘贴邀请包即可；仓库文件夹名由项目 ID 派生，全员一致。
 
 ## 传到 GitHub
 

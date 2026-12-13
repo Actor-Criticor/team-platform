@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-team-platform",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "团队协作平台：左侧「团队」面板驱动 teamd 启停，按工作区给会话注入身份卡与原生团队工具。",
   "type": "module",
   "main": "index.js",
@@ -18,6 +18,8 @@
     "client.js",
     "cordis.patch.yml",
     "lib/",
+    "runtime.bundle.mjs",
+    "runtime/",
     "README.md"
   ],
   "keywords": [
@@ -40,7 +42,7 @@
     "url": "https://github.com/Actor-Criticor/team-platform.git"
   },
   "homepage": "https://github.com/Actor-Criticor/team-platform#readme",
-  "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2"
+  "scripts": {
+    "prepack": "node runtime.bundle.mjs"
   }
 }

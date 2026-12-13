@@ -23,3 +23,6 @@
         includeInbox: true
         capture: true
         maxCardChars: 2000
+        # teamd 运行时目录：默认用插件包自带的 runtime/（打包安装）
+        # 或仓库根目录（<repo>/plugin 开发布局）；一般不用改
+        # repoPath: D:\path\to\team-platform

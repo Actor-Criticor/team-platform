@@ -30,6 +30,7 @@
  *
  * @module team-platform-plugin
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -52,13 +53,34 @@ import { exists, probeTeamd, requestJson, appendLine, readTailLines } from './li
 export const name = 'team-platform';
 
 /** 插件版本；浏览器面板会显示它，用来确认"看到的是不是新包"。 */
-export const PLUGIN_VERSION = '0.3.0';
+export const PLUGIN_VERSION = '0.3.1';
 
 /** 需要的服务。`tools` 用来做作用域注册；缺了就不激活。 */
 export const inject = ['systemPrompt', 'tools'];
 
 /** 插件自身所在目录，用于反推 team-platform 仓库根。 */
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * 解析 teamd 运行时的根目录：
+ *  - 打包安装（npm/tgz）：插件自带 `runtime/`（apps + packages）
+ *  - 仓库内开发：插件在 `<repo>/plugin`，回退用上一级
+ *  - 可用配置项 `repoPath` 显式覆盖
+ */
+function resolveRuntimeRepoPath(config) {
+  if (typeof config.repoPath === 'string' && config.repoPath.trim() !== '') {
+    return path.resolve(config.repoPath);
+  }
+  // 1) 仓库内开发布局：<repo>/plugin → 用仓库根（改代码立即生效）
+  const devRepo = path.resolve(PLUGIN_DIR, '..');
+  try {
+    if (fs.existsSync(path.join(devRepo, 'apps', 'teamd', 'main.ts'))) return devRepo;
+  } catch {
+    // 忽略
+  }
+  // 2) 打包安装（npm/tgz）：插件自带 runtime/
+  return path.join(PLUGIN_DIR, 'runtime');
+}
 
 /** 浏览器侧诊断日志落盘位置（仓库内，方便直接打开看）。 */
 const CLIENT_LOG_RELATIVE = path.join('.logs', 'client.log');
@@ -174,7 +196,7 @@ export function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig);
   if (!config.enabled) return;
 
-  const repoPath = path.resolve(PLUGIN_DIR, '..');
+  const repoPath = resolveRuntimeRepoPath(config);
   const warn = makeDiagnostics(config);
   const supervisor = new TeamdSupervisor({
     repoPath,
