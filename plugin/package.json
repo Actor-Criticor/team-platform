@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-team-platform",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "团队协作平台：左侧「团队」面板驱动 teamd 启停，按工作区给会话注入身份卡与原生团队工具。",
   "type": "module",
   "main": "index.js",

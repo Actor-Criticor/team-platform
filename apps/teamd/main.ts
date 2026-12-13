@@ -26,7 +26,7 @@ import { configureLog, createLogger } from '../../packages/core/log.ts';
 import { EventLog } from '../../packages/sync/eventlog.ts';
 import { SyncClient } from '../../packages/sync/client.ts';
 import { EV, isSoftEventType } from '../../packages/protocol/events.ts';
-import { bootstrapUrls } from '../../packages/platform/net.ts';
+import { bootstrapUrls, lanUrls } from '../../packages/platform/net.ts';
 import { exists, mkdirp, renameFile, writeFileAtomic } from '../../packages/platform/file.ts';
 import {
   loadConfig,
@@ -56,6 +56,7 @@ import {
 import { createHttpServer, type ComputeSurface, type HttpDeps } from './http.ts';
 import { applyEventProjection } from './projector.ts';
 import { buildInvite as buildInvitePackage, parseInvite } from './invite.ts';
+import { hubPortOf, orderHubCandidates, pickHubCandidate } from './hub-select.ts';
 import { materializeSnapshot as materializeSnapshotFromMain } from './snapshot.ts';
 import { ToolRegistry } from './tool-registry.ts';
 
@@ -344,7 +345,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
 
   /** 邀请包解码（实现见 invite.ts）。 */
   function buildInvite(project: Project): string {
-    return buildInvitePackage(project, config.port);
+    return buildInvitePackage(project, hubPortOf(config.hubUrl));
   }
 
   /** 主干落地（实现见 snapshot.ts）。 */
@@ -571,19 +572,31 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     tracker.refresh();
     tracker.startWatching();
 
-    // 项目记录里的 hubUrls 可能是历史脏数据（指向 teamd 自己），以配置为准并顺手修库
-    const storedHub = project.hubUrls[0] ?? null;
-    const hubUrl = storedHub !== null && !samePort(storedHub, config.port) ? storedHub : config.hubUrl;
-    if (storedHub !== null && samePort(storedHub, config.port)) {
-      project.hubUrls = [
-        config.hubUrl,
-        ...project.hubUrls.slice(1).filter((item) => !samePort(item, config.port)),
-      ];
-      store.putProject(project);
-      log.warn('项目里的 Hub 地址指向本机 teamd，已纠正', {
-        from: storedHub,
-        to: config.hubUrl,
+    // ---- 选 Hub：多机协作必须连同一个 Hub ----
+    // 创建方：把本机 Hub 的 bootstrap 地址（含局域网 IP）写回项目，邀请包会带上
+    const hubPort = hubPortOf(config.hubUrl);
+    if (project.leaderId === config.memberId) {
+      const canonical = [config.hubUrl, ...lanUrls(hubPort)];
+      const merged = [...new Set([...canonical, ...project.hubUrls])];
+      if (JSON.stringify(merged) !== JSON.stringify(project.hubUrls)) {
+        project.hubUrls = merged;
+        store.putProject(project);
+      }
+    }
+    const preferRemote = project.leaderId !== config.memberId;
+    const candidates = orderHubCandidates(
+      [config.hubUrl, ...project.hubUrls.filter((item) => !samePort(item, config.port))],
+      preferRemote,
+    );
+    const picked = await pickHubCandidate(candidates);
+    const hubUrl = picked.url || config.hubUrl;
+    const hasRemote = candidates.some((item) => !/[:]\/\/(127\.0\.0\.1|localhost)[:/]/.test(item));
+    if (picked.reachable !== true && hasRemote) {
+      log.warn('所有局域网 Hub 地址都不可达，暂时连本机 Hub（两台机器会看不到彼此，请检查防火墙/邀请包）', {
+        candidates,
       });
+    } else {
+      log.info('已连接 Hub', { hubUrl, reachable: picked.reachable });
     }
     sync = new SyncClient({
       hubUrl,
@@ -686,7 +699,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
       createdAt: Date.now(),
       leaderId: config.memberId,
       inviteSecret: randomBytes(16).toString('hex'),
-      hubUrls: bootstrapUrls(config.port, [config.hubUrl]),
+      hubUrls: bootstrapUrls(hubPortOf(config.hubUrl), [config.hubUrl]),
       settings: { ...DEFAULT_SETTINGS },
     };
     store.putProject(project);
@@ -744,6 +757,11 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     const existing = store.getProject(invite.projectId);
     if (existing !== null && existing.inviteSecret !== invite.secret) {
       throw new Error('邀请包密钥与本地记录不一致');
+    }
+    // 重新加入时用最新邀请包里的 Hub 地址（旧邀请包可能指向过期的本机地址）
+    if (existing !== null && Array.isArray(invite.hubUrls) && invite.hubUrls.length > 0) {
+      existing.hubUrls = invite.hubUrls;
+      store.putProject(existing);
     }
     const displayName = input.displayName?.trim() || config.displayName || defaultDisplayName();
     config = { ...config, projectId: invite.projectId, displayName };
