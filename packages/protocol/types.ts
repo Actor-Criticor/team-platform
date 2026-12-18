@@ -60,17 +60,18 @@ export type ProjectSettings = {
   previewEnabled: boolean;
 };
 
-/** 云端中转（v0.3.5）：Gitee / GitHub 私有仓库当追加式信箱，不依赖任何一台成员机常开。 */
-export type CloudProvider = 'gitee' | 'github';
+/** 团队仓库（v0.4.0）：只用 Gitee 私有仓库当追加式信箱，不依赖任何一台成员机常开。 */
+export type CloudProvider = 'gitee';
 
 export type CloudSettings = {
   provider: CloudProvider;
   owner: string;
   repo: string;
-  /** 团队令牌；存本机 project.json 与邀请包，不写日志、不进代码。 */
+  /** 团队令牌；存本机项目表与邀请包，不写日志、不进事件、不进 AI 上下文。 */
   token: string;
+  /** 建队/绑定时解析出的分支；之后固定，不随仓库默认分支变化。 */
   branch?: string;
-  /** 仅测试/自建服务用：覆盖 API 根地址（默认 gitee.com/api/v5 或 api.github.com）。 */
+  /** 仅测试/自建服务用：覆盖 API 根地址（默认 gitee.com/api/v5）。 */
   apiBase?: string;
 };
 
@@ -82,7 +83,7 @@ export type Project = {
   inviteSecret: string;
   hubUrls: string[];
   settings: ProjectSettings;
-  /** 有值 = 云端中转模式；没有 = 本地 Hub 模式。 */
+  /** 团队仓库（Gitee）；新项目必有、建好后不改。没有 = 0.4.0 之前的旧项目（本地 Hub 兼容）。 */
   cloud?: CloudSettings;
 };
 
@@ -264,6 +265,6 @@ export type InvitePackage = {
   projectId: string;
   secret: string;
   hubUrls: string[];
-  /** 云端中转配置（含团队令牌）；没有则走本地 Hub。 */
+  /** 团队仓库配置（含团队令牌）；0.4.0 起新项目的邀请包必有，旧邀请包没有。 */
   cloud?: CloudSettings;
 };

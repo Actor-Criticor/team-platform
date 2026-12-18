@@ -1,12 +1,13 @@
 /**
- * 云端仓库存储层（中转信箱的底座）。
+ * 团队仓库存储层（Gitee 私有仓库当追加式信箱的底座）。
  *
- * - 只走 Gitee / GitHub 的 Contents API + raw + commits，不依赖 git 命令。
+ * - 只走 Gitee 的 Contents API + raw + commits，不依赖 git 命令。
  * - 写入串行：Gitee 对同一分支的并发提交会返回 400「文件新建失败」；本类把所有写请求
  *   排成一条队列，并对冲突/限流做退避重试（实测重试可成功）。
  * - 读取可并发；写入的内容都是不可变文件（事件批次、内容块），presence 是唯一会更新的文件。
+ * - 0.4.0 起只支持 Gitee；`provider: 'gitee'` 字段保留用于兼容 0.3.5 数据。
  *
- * 令牌只出现在请求头/查询串里，不写日志、不进错误信息。
+ * 令牌只出现在查询串里，不写日志、不进错误信息。
  */
 import { silentLogger } from '../core/log.ts';
 import type { Logger } from '../protocol/contracts.ts';
@@ -34,10 +35,8 @@ export class CloudRepoError extends Error {
   }
 }
 
-const DEFAULT_API_BASE: Record<CloudProvider, string> = {
-  gitee: 'https://gitee.com/api/v5',
-  github: 'https://api.github.com',
-};
+const GITEE_API_BASE = 'https://gitee.com/api/v5';
+const USER_AGENT = 'team-platform/0.4.0';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -80,7 +79,7 @@ export class CloudRepo {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.retryAttempts = options.retryAttempts ?? 6;
     this.retryBaseMs = options.retryBaseMs ?? 250;
-    this.apiBase = (config.apiBase ?? DEFAULT_API_BASE[config.provider]).replace(/\/+$/, '');
+    this.apiBase = (config.apiBase ?? GITEE_API_BASE).replace(/\/+$/, '');
   }
 
   get provider(): CloudProvider {
@@ -88,8 +87,7 @@ export class CloudRepo {
   }
 
   get webUrl(): string {
-    const host = this.config.provider === 'gitee' ? 'gitee.com' : 'github.com';
-    return `https://${host}/${this.config.owner}/${this.config.repo}`;
+    return `https://gitee.com/${this.config.owner}/${this.config.repo}`;
   }
 
   /** 只读描述（不含令牌），给状态栏 / API 用。 */
@@ -112,19 +110,18 @@ export class CloudRepo {
         if (res.status === 200) {
           const data = (await res.json()) as { default_branch?: unknown };
           const defaultBranch = typeof data.default_branch === 'string' && data.default_branch !== '' ? data.default_branch : '';
-          const fallback = this.config.provider === 'gitee' ? 'master' : 'main';
-          const branch = this.config.branch || defaultBranch || fallback;
+          const branch = this.config.branch || defaultBranch || 'master';
           this.branchValue = branch;
-          return { branch, defaultBranch: defaultBranch || fallback, webUrl: this.webUrl };
+          return { branch, defaultBranch: defaultBranch || 'master', webUrl: this.webUrl };
         }
         const text = await this.shortBody(res);
         if (res.status === 401 || res.status === 403) {
-          throw new CloudRepoError(`云端仓库鉴权失败（HTTP ${res.status}），请检查令牌和仓库地址：${text}`, res.status);
+          throw new CloudRepoError(`团队仓库鉴权失败（HTTP ${res.status}），请检查令牌和仓库地址：${text}`, res.status);
         }
         if (res.status === 404) {
-          throw new CloudRepoError(`云端仓库不存在，或令牌没有该仓库权限：${this.config.owner}/${this.config.repo}`, res.status);
+          throw new CloudRepoError(`团队仓库不存在，或令牌没有该仓库权限：${this.config.owner}/${this.config.repo}`, res.status);
         }
-        lastError = new CloudRepoError(`读取云端仓库信息失败（HTTP ${res.status}）：${text}`, res.status);
+        lastError = new CloudRepoError(`读取团队仓库信息失败（HTTP ${res.status}）：${text}`, res.status);
         if (!retryableRead(res.status)) throw lastError;
       } catch (error) {
         if (error instanceof CloudRepoError && error.status !== 0 && !retryableRead(error.status)) throw error;
@@ -132,7 +129,7 @@ export class CloudRepo {
       }
       await sleep(waitMs(this.retryBaseMs, attempt));
     }
-    throw lastError instanceof Error ? lastError : new CloudRepoError('无法访问云端仓库');
+    throw lastError instanceof Error ? lastError : new CloudRepoError('无法访问团队仓库');
   }
 
   async branch(): Promise<string> {
@@ -144,10 +141,7 @@ export class CloudRepo {
   /** 读取原始字节；不存在返回 null。 */
   async readFile(relPath: string): Promise<Buffer | null> {
     const ref = encodeURIComponent(await this.branch());
-    const route =
-      this.config.provider === 'gitee'
-        ? `${this.repoRoute()}/raw/${encodePath(relPath)}?ref=${ref}`
-        : `${this.repoRoute()}/contents/${encodePath(relPath)}?ref=${ref}`;
+    const route = `${this.repoRoute()}/raw/${encodePath(relPath)}?ref=${ref}`;
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= this.retryAttempts; attempt += 1) {
       try {
@@ -159,9 +153,9 @@ export class CloudRepo {
         }
         const text = await this.shortBody(res);
         if (res.status === 401 || res.status === 403) {
-          throw new CloudRepoError(`云端仓库鉴权失败（HTTP ${res.status}），请检查令牌：${text}`, res.status);
+          throw new CloudRepoError(`团队仓库鉴权失败（HTTP ${res.status}），请检查令牌：${text}`, res.status);
         }
-        lastError = new CloudRepoError(`读取云端文件失败（HTTP ${res.status}）：${text}`, res.status);
+        lastError = new CloudRepoError(`读取团队仓库文件失败（HTTP ${res.status}）：${text}`, res.status);
         if (!retryableRead(res.status)) throw lastError;
       } catch (error) {
         if (error instanceof CloudRepoError && error.status !== 0 && !retryableRead(error.status)) throw error;
@@ -169,7 +163,7 @@ export class CloudRepo {
       }
       await sleep(waitMs(this.retryBaseMs, attempt));
     }
-    throw lastError instanceof Error ? lastError : new CloudRepoError('读取云端文件失败');
+    throw lastError instanceof Error ? lastError : new CloudRepoError('读取团队仓库文件失败');
   }
 
   /** 读取文件元数据里的 sha；不存在返回 null。只用于小文件（presence）；大文件请直接读 raw。 */
@@ -190,9 +184,9 @@ export class CloudRepo {
         }
         const text = await this.shortBody(res);
         if (res.status === 401 || res.status === 403) {
-          throw new CloudRepoError(`云端仓库鉴权失败（HTTP ${res.status}），请检查令牌：${text}`, res.status);
+          throw new CloudRepoError(`团队仓库鉴权失败（HTTP ${res.status}），请检查令牌：${text}`, res.status);
         }
-        lastError = new CloudRepoError(`读取云端文件元数据失败（HTTP ${res.status}）：${text}`, res.status);
+        lastError = new CloudRepoError(`读取团队仓库文件元数据失败（HTTP ${res.status}）：${text}`, res.status);
         if (!retryableRead(res.status)) throw lastError;
       } catch (error) {
         if (error instanceof CloudRepoError && error.status !== 0 && !retryableRead(error.status)) throw error;
@@ -200,12 +194,23 @@ export class CloudRepo {
       }
       await sleep(waitMs(this.retryBaseMs, attempt));
     }
-    throw lastError instanceof Error ? lastError : new CloudRepoError('读取云端文件元数据失败');
+    throw lastError instanceof Error ? lastError : new CloudRepoError('读取团队仓库文件元数据失败');
+  }
+
+  /**
+   * 仓库里是否出现过某个路径（文件或目录）。
+   *
+   * 用提交记录判断而不是看当前是否有文件：即使以前有队伍用过、后来把 `events/` 删了，
+   * 也算"用过"，避免把新队伍的事件混进旧队伍的提交历史/对象里。
+   */
+  async pathExists(relPath: string): Promise<boolean> {
+    const commits = await this.listCommits({ path: relPath, perPage: 1, page: 1 });
+    return commits.length > 0;
   }
 
   /**
    * 列出包含某路径（可为目录）的提交，新→旧。
-   * Gitee/GitHub 的 path 过滤都按目录前缀工作（实测 Gitee 可用）。
+   * Gitee 的 path 过滤按目录前缀工作（实测可用）。
    */
   async listCommits(input: { path: string; perPage?: number; page?: number }): Promise<CloudCommit[]> {
     const perPage = Math.max(1, Math.min(100, Math.floor(input.perPage ?? 100)));
@@ -230,9 +235,9 @@ export class CloudRepo {
         }
         const text = await this.shortBody(res);
         if (res.status === 401 || res.status === 403) {
-          throw new CloudRepoError(`云端仓库鉴权失败（HTTP ${res.status}），请检查令牌：${text}`, res.status);
+          throw new CloudRepoError(`团队仓库鉴权失败（HTTP ${res.status}），请检查令牌：${text}`, res.status);
         }
-        lastError = new CloudRepoError(`读取云端提交记录失败（HTTP ${res.status}）：${text}`, res.status);
+        lastError = new CloudRepoError(`读取团队仓库提交记录失败（HTTP ${res.status}）：${text}`, res.status);
         if (!retryableRead(res.status)) throw lastError;
       } catch (error) {
         if (error instanceof CloudRepoError && error.status !== 0 && !retryableRead(error.status)) throw error;
@@ -240,7 +245,7 @@ export class CloudRepo {
       }
       await sleep(waitMs(this.retryBaseMs, attempt));
     }
-    throw lastError instanceof Error ? lastError : new CloudRepoError('读取云端提交记录失败');
+    throw lastError instanceof Error ? lastError : new CloudRepoError('读取团队仓库提交记录失败');
   }
 
   /** 新建不可变文件（内容寻址/事件批次）；冲突自动重试，失败抛错。 */
@@ -257,7 +262,7 @@ export class CloudRepo {
         }
         await sleep(waitMs(this.retryBaseMs, attempt));
       }
-      throw lastError instanceof Error ? lastError : new CloudRepoError('写入云端失败');
+      throw lastError instanceof Error ? lastError : new CloudRepoError('写入团队仓库失败');
     });
   }
 
@@ -275,7 +280,7 @@ export class CloudRepo {
             return;
           }
           const text = await this.shortBody(res);
-          lastError = new CloudRepoError(`更新云端文件失败（HTTP ${res.status}）：${text}`, res.status);
+          lastError = new CloudRepoError(`更新团队仓库文件失败（HTTP ${res.status}）：${text}`, res.status);
           if (!retryableWrite(res.status)) throw lastError;
         } catch (error) {
           lastError = error;
@@ -284,7 +289,7 @@ export class CloudRepo {
         }
         await sleep(waitMs(this.retryBaseMs, attempt));
       }
-      throw lastError instanceof Error ? lastError : new CloudRepoError('更新云端文件失败');
+      throw lastError instanceof Error ? lastError : new CloudRepoError('更新团队仓库文件失败');
     });
   }
 
@@ -308,7 +313,7 @@ export class CloudRepo {
         }
         await sleep(waitMs(this.retryBaseMs, attempt));
       }
-      throw lastError instanceof Error ? lastError : new CloudRepoError('更新云端文件失败');
+      throw lastError instanceof Error ? lastError : new CloudRepoError('更新团队仓库文件失败');
     });
   }
 
@@ -324,17 +329,12 @@ export class CloudRepo {
     options: { body?: unknown; raw?: boolean; timeoutMs?: number } = {},
   ): Promise<Response> {
     const url = new URL(this.apiBase + route);
-    if (this.config.provider === 'gitee') url.searchParams.set('access_token', this.config.token);
-    const headers: Record<string, string> = { 'user-agent': 'team-platform/0.3.5' };
-    if (this.config.provider === 'github') {
-      headers.authorization = `Bearer ${this.config.token}`;
-      headers['x-github-api-version'] = '2022-11-28';
-    }
-    if (options.raw) {
-      headers.accept = this.config.provider === 'github' ? 'application/vnd.github.raw' : 'application/octet-stream';
-    } else {
-      headers.accept = this.config.provider === 'github' ? 'application/vnd.github+json' : 'application/json';
-    }
+    // Gitee 的鉴权走查询串；令牌不进日志、不进错误信息。
+    url.searchParams.set('access_token', this.config.token);
+    const headers: Record<string, string> = {
+      'user-agent': USER_AGENT,
+      accept: options.raw ? 'application/octet-stream' : 'application/json',
+    };
     if (options.body !== undefined) headers['content-type'] = 'application/json';
     return this.fetchImpl(url.toString(), {
       method,
@@ -363,14 +363,13 @@ export class CloudRepo {
   private async createRaw(relPath: string, data: Buffer, message: string): Promise<void> {
     const route = `${this.repoRoute()}/contents/${encodePath(relPath)}`;
     const body = { content: data.toString('base64'), message, branch: await this.branch() };
-    const method = this.config.provider === 'gitee' ? 'POST' : 'PUT';
-    const res = await this.request(method, route, { body, timeoutMs: 240_000 });
+    const res = await this.request('POST', route, { body, timeoutMs: 240_000 });
     if (res.status === 200 || res.status === 201) {
       await res.text().catch(() => undefined);
       return;
     }
     const text = await this.shortBody(res);
-    throw new CloudRepoError(`写入云端失败（HTTP ${res.status}）：${text}`, res.status);
+    throw new CloudRepoError(`写入团队仓库失败（HTTP ${res.status}）：${text}`, res.status);
   }
 
   private async updateRaw(relPath: string, data: Buffer, message: string, sha: string): Promise<void> {
@@ -382,7 +381,7 @@ export class CloudRepo {
       return;
     }
     const text = await this.shortBody(res);
-    throw new CloudRepoError(`更新云端文件失败（HTTP ${res.status}）：${text}`, res.status);
+    throw new CloudRepoError(`更新团队仓库文件失败（HTTP ${res.status}）：${text}`, res.status);
   }
 
   private async withWriteLock<T>(task: () => Promise<T>): Promise<T> {
@@ -395,21 +394,21 @@ export class CloudRepo {
   }
 }
 
-/** 解析用户填的仓库地址（`https://gitee.com/owner/repo` 或 `owner/repo`）。 */
+/** 解析用户填的仓库地址（`https://gitee.com/owner/repo` 或 `owner/repo`）；只认 Gitee。 */
 export function parseCloudRepo(
   input: string,
-  provider: CloudProvider,
+  provider: CloudProvider = 'gitee',
 ): { provider: CloudProvider; owner: string; repo: string } | null {
+  if (provider !== 'gitee') return null;
   const text = String(input ?? '').trim();
   if (text === '') return null;
-  const host = provider === 'gitee' ? 'gitee\\.com' : 'github\\.com';
-  const urlMatch = text.match(new RegExp(`^(?:https?://)?(?:www\\.)?${host}/([^/\\s]+)/([^/\\s?#]+?)(?:\\.git)?/?$`, 'i'));
+  const urlMatch = text.match(/^(?:https?:\/\/)?(?:www\.)?gitee\.com\/([^/\s]+)\/([^/\s?#]+?)(?:\.git)?\/?$/i);
   const shortMatch = text.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
   const match = urlMatch ?? shortMatch;
   if (match === null) return null;
   const owner = match[1]!;
   const repo = match[2]!;
   if (owner === '' || repo === '') return null;
-  return { provider, owner, repo };
+  return { provider: 'gitee', owner, repo };
 }
 

@@ -47,16 +47,27 @@ export type HttpDeps = {
   };
   agentId(): string;
   buildInvite(project: Project): string;
-  createProject(input: { name: string; displayName?: string; deviceName?: string }): Promise<{
+  createProject(input: {
+    name: string;
+    displayName?: string;
+    deviceName?: string;
+    /** 新队伍必须带团队仓库；缺省仅供旧项目/测试兼容 */
+    cloud?: unknown;
+  }): Promise<{
     project: Project;
     invite: string;
   }>;
-  joinProject(input: { invite: string; displayName?: string; deviceName?: string }): Promise<{
+  joinProject(input: {
+    invite: string;
+    displayName?: string;
+    deviceName?: string;
+    preview?: boolean;
+  }): Promise<{
     projectName: string;
     projectId: string;
     memberId: string;
   }>;
-  /** 云端中转设置（仅队长；{enabled:false} 停用） */
+  /** 旧项目一次性绑定团队仓库（已绑定返回 409） */
   setCloud(input: unknown): Promise<Record<string, unknown>>;
   /** 把主干里有、工作副本里没有的文件落到磁盘（绝不覆盖本地已有文件） */
   materializeSnapshot(): number;

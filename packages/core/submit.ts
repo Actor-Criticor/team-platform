@@ -647,8 +647,12 @@ export class SubmitService {
     return Array.from(out);
   }
 
+  /**
+   * 审批人只看"提交者指定的审批人 + 目录审批策略"，**与队长无关**。
+   * 不选审批人且没有目录策略的提交会直接合入，不会进任何人的待审批列表。
+   */
   private isApproverFor(project: Project, memberId: string, paths: string[]): boolean {
-    return this.resolveReviewers(project, [], paths).includes(memberId) || project.leaderId === memberId;
+    return this.resolveReviewers(project, [], paths).includes(memberId);
   }
 
   /** 冲突负责人：目录负责人 → 队长。 */

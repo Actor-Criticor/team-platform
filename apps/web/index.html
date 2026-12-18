@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
     <title>团队协作工作台</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
@@ -12,18 +13,21 @@
     <section id="welcome" class="welcome hidden">
       <div class="welcome-card">
         <div class="brand-line"><span class="dot"></span><strong>团队协作</strong></div>
-        <p class="muted">建项目当队长，或粘贴队友给的邀请包加入。加入前先确认项目名，避免误入。</p>
+        <p class="muted">发起队伍时配置一个 Gitee 团队仓库；队友粘贴邀请包即可加入，不用注册 Gitee。</p>
         <div class="welcome-grid">
           <div class="pane">
-            <div class="pane-head"><h2>新建项目</h2></div>
+            <div class="pane-head"><h2>发起组队</h2></div>
             <div class="pane-body">
               <label class="field">项目名<input id="new-project-name" placeholder="2026 数模国赛" /></label>
               <label class="field">我的显示名<input id="new-display-name" placeholder="张三·建模" /></label>
-              <button id="btn-create" class="btn primary">创建并生成邀请包</button>
+              <label class="field">团队仓库（Gitee 私有仓库地址）<input id="new-cloud-repo" placeholder="https://gitee.com/你的用户名/仓库名" /></label>
+              <label class="field">Gitee 私人令牌（勾选 projects）<input id="new-cloud-token" type="password" placeholder="粘贴令牌" autocomplete="off" /></label>
+              <button id="btn-create" class="btn primary">创建队伍并生成邀请包</button>
+              <p class="muted">准备：在 Gitee 新建一个私有仓库（用 README 初始化），再到「设置 → 私人令牌」勾选 projects 生成令牌。仓库不要给别的队伍用过；建队后仓库固定，不能更换。</p>
             </div>
           </div>
           <div class="pane">
-            <div class="pane-head"><h2>加入项目</h2></div>
+            <div class="pane-head"><h2>加入队伍</h2></div>
             <div class="pane-body">
               <label class="field">邀请包<textarea id="invite-text" rows="3" placeholder="TEAM1:..."></textarea></label>
               <label class="field">我的显示名<input id="join-display-name" placeholder="李四·代码" /></label>
@@ -32,6 +36,7 @@
                 <button id="btn-join" class="btn primary">确认加入</button>
               </div>
               <p id="invite-preview" class="muted"></p>
+              <p class="muted">加入后可直接编辑、提交，不需要 Gitee 账号，也不需要配置。</p>
             </div>
           </div>
         </div>
@@ -55,8 +60,9 @@
           <span class="divider"></span>
           <button id="btn-refresh" class="btn ghost">刷新</button>
           <button id="btn-pull" class="btn ghost">更新仓库</button>
-          <button id="btn-repo" class="btn ghost" title="查看/更换仓库在本机的位置">仓库位置</button>
-          <button id="btn-cloud" class="btn ghost" title="云端中转：Gitee 私有仓库当信箱，异地也能同步">云端</button>
+          <button id="btn-repo" class="btn ghost" title="查看仓库在本机的位置（只读）">仓库位置</button>
+          <button id="btn-team-repo" class="btn ghost" title="查看团队仓库（只读）：Gitee 私有仓库，建队时固定">团队仓库</button>
+          <button id="btn-invite" class="btn ghost" title="复制邀请包（任何成员都可以）">邀请</button>
         </div>
       </header>
 

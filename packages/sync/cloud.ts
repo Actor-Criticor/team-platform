@@ -1,21 +1,23 @@
 /**
- * 云端中转同步引擎（v0.3.5）：把 Gitee/GitHub 私有仓库当"追加式信箱"。
+ * 团队仓库同步引擎（Gitee 私有仓库当"追加式信箱"）。
  *
  * 仓库布局：
  *   events/<nodeId>/<批次>.jsonl   事件批次（不可变；每台机器只写自己的目录）
- *   objects/<hash>                 小内容（≤5MB / GitHub 512KB）整文件
+ *   objects/<hash>                 小内容（≤5MB）整文件
  *   objects/<hash>/<i> + m         大内容分块 + 块清单
  *   presence/<memberId>.json       在线心跳（唯一会更新的文件）
  *
- * 语义与 Hub 模式一致：事件幂等落库、Lamport 排序、快照内容按需拉取、冲突与审批逻辑不变。
+ * 语义与 Hub 兼容模式一致：事件幂等落库、Lamport 排序、快照内容按需拉取、冲突与审批逻辑不变。
  * 区别只在于传输：没有 SSE/长连接，靠轮询 + 写队列；Gitee 写入必须串行（并发提交会 400）。
+ *
+ * 加入快路径：拉事件后先保证**最新快照**的清单和内容可用（`pullOnce` 只等这一份），
+ * 历史快照内容在后台补齐，不阻塞新成员落地工作副本和第一次提交。
  */
 import { sha256Hex } from '../platform/encoding.ts';
 import { EV } from '../protocol/events.ts';
 import { silentLogger } from '../core/log.ts';
 import type { CAS, Logger, Store } from '../protocol/contracts.ts';
 import type {
-  CloudProvider,
   CloudSettings,
   ConnectionState,
   Manifest,
@@ -46,7 +48,7 @@ export type CloudSyncOptions = {
   log?: Logger;
   /** 轮询间隔（毫秒，默认 15s） */
   pollMs?: number;
-  /** 心跳间隔（毫秒，默认 20s）；云端在线判定阈值 60s */
+  /** 心跳间隔（毫秒，默认 20s）；团队仓库在线判定阈值 60s */
   heartbeatMs?: number;
   now?: () => number;
   retryBaseMs?: number;
@@ -61,11 +63,8 @@ const OWN_BATCH_EVENTS = 100;
 const OWN_BATCH_BYTES = 1_500_000;
 const EVENT_PREFIX = 'tp:events:';
 const PRESENCE_PREFIX = 'tp:presence:';
-/** 整文件上限：Gitee 单文件 50MB，5MB 整传最省请求；GitHub raw 读取在 1MB 以上不稳，按 512KB 分。 */
-const WHOLE_LIMIT: Record<CloudProvider, number> = {
-  gitee: 5 * 1024 * 1024,
-  github: 512 * 1024,
-};
+/** 整文件上限：Gitee 单文件 50MB，5MB 整传最省请求；更大内容按 5MB 分块。 */
+const WHOLE_LIMIT = 5 * 1024 * 1024;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,14 +94,12 @@ class CloudBlobTransport implements BlobTransport {
   private repo: CloudRepo;
   private store: MetaCapableStore;
   private keyPrefix: string;
-  private provider: CloudProvider;
   private log: Logger;
 
-  constructor(repo: CloudRepo, store: MetaCapableStore, keyPrefix: string, provider: CloudProvider, log: Logger) {
+  constructor(repo: CloudRepo, store: MetaCapableStore, keyPrefix: string, log: Logger) {
     this.repo = repo;
     this.store = store;
     this.keyPrefix = keyPrefix;
-    this.provider = provider;
     this.log = log;
   }
 
@@ -139,7 +136,7 @@ class CloudBlobTransport implements BlobTransport {
 
   async putBlob(hash: string, data: Buffer): Promise<void> {
     if (this.getMeta(hash) !== null) return;
-    const limit = WHOLE_LIMIT[this.provider];
+    const limit = WHOLE_LIMIT;
     if (data.length <= limit) {
       await this.createImmutable(`objects/${hash}`, data, `tp:obj:${hash}`);
       this.setMeta(hash, 'single');
@@ -166,7 +163,7 @@ class CloudBlobTransport implements BlobTransport {
             this.setMeta(hash, 'single');
             return single;
           }
-          this.log.warn('云端内容校验失败（整文件）', { hash: hash.slice(0, 12) });
+          this.log.warn('团队仓库内容校验失败（整文件）', { hash: hash.slice(0, 12) });
         }
         if (known === 'single') return null;
       }
@@ -186,13 +183,13 @@ class CloudBlobTransport implements BlobTransport {
       if (parts.some((part) => part === null)) return null;
       const data = Buffer.concat(parts as Buffer[]);
       if (sha256Hex(data) !== hash) {
-        this.log.warn('云端内容校验失败（分块）', { hash: hash.slice(0, 12) });
+        this.log.warn('团队仓库内容校验失败（分块）', { hash: hash.slice(0, 12) });
         return null;
       }
       this.setMeta(hash, 'chunked');
       return data;
     } catch (error) {
-      this.log.warn('拉取云端内容失败', { hash: hash.slice(0, 12), error: (error as Error).message });
+      this.log.warn('拉取团队仓库内容失败', { hash: hash.slice(0, 12), error: (error as Error).message });
       return null;
     }
   }
@@ -239,7 +236,13 @@ export class CloudSyncClient implements SyncEngine {
   private seenFiles = new Set<string>();
   private initialSyncDone = false;
   private pendingManifests = new Map<string, string>();
-  private pendingPulls = new Set<Promise<void>>();
+  /** 已收到、还没开始拉内容的快照事件：snapshotId -> event */
+  private pendingSnapshotEvents = new Map<string, TeamEvent>();
+  /** 正在拉内容的快照：snapshotId -> promise */
+  private snapshotPulls = new Map<string, Promise<void>>();
+  /** 已知的最新快照（Lamport 最大）；加入快路径只等它，不等历史 */
+  private latestSnapshotId: string | null = null;
+  private latestSnapshotLamport = -1;
   private presenceShas = new Map<string, string>();
 
   private chain: Promise<unknown> = Promise.resolve();
@@ -265,7 +268,6 @@ export class CloudSyncClient implements SyncEngine {
       this.repo,
       this.store,
       `cloud:${this.repoKey}:blob:`,
-      options.cloud.provider,
       this.log.child('blob'),
     );
     this.blobSync = new BlobSync({ cas: options.cas, transport });
@@ -327,7 +329,7 @@ export class CloudSyncClient implements SyncEngine {
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
-    this.log.info('云端中转启动', {
+    this.log.info('团队仓库同步启动', {
       repo: this.repo.webUrl,
       provider: this.options.cloud.provider,
     });
@@ -391,7 +393,8 @@ export class CloudSyncClient implements SyncEngine {
       await this.pollPresenceUnlocked();
       return count;
     });
-    await this.settlePulls();
+    // 加入快路径：只等最新快照的清单+内容；历史快照的内容在后台继续补。
+    await this.waitForLatestSnapshot();
     return { pulled };
   }
 
@@ -415,7 +418,7 @@ export class CloudSyncClient implements SyncEngine {
       } catch (error) {
         this.lastError = (error as Error).message;
         if (!this.running) break;
-        this.log.warn('云端同步失败', { error: this.lastError });
+        this.log.warn('团队仓库同步失败', { error: this.lastError });
         this.markDisconnected();
         this.reconnectCount += 1;
         await this.wait(this.backoffMs);
@@ -437,7 +440,7 @@ export class CloudSyncClient implements SyncEngine {
     if (this.state === 'connected') return;
     this.state = 'connected';
     this.presence.setConnection('connected');
-    this.log.info('云端中转已连接', { repo: this.repo.webUrl });
+    this.log.info('团队仓库已连接', { repo: this.repo.webUrl });
     void this.publishPresence();
   }
 
@@ -476,7 +479,7 @@ export class CloudSyncClient implements SyncEngine {
     this.ownCursor = Number(this.metaGet('ownCursor') ?? '0') || 0;
     this.seeded = this.metaGet('seeded') === '1';
     this.initialized = true;
-    this.log.info('云端信箱已就绪', { repo: this.repo.webUrl, branch: info.branch });
+    this.log.info('团队仓库已就绪', { repo: this.repo.webUrl, branch: info.branch });
   }
 
   private metaKey(name: string): string {
@@ -532,7 +535,7 @@ export class CloudSyncClient implements SyncEngine {
           try {
             event = JSON.parse(line) as TeamEvent;
           } catch {
-            this.log.warn('云端事件行不是合法 JSON，已跳过', { path });
+            this.log.warn('团队仓库事件行不是合法 JSON，已跳过', { path });
             continue;
           }
           if (this.handleEvent(event)) pulled += 1;
@@ -553,6 +556,7 @@ export class CloudSyncClient implements SyncEngine {
       if (page > 200) break;
     }
     this.initialSyncDone = true;
+    this.startSnapshotPulls();
     return pulled;
   }
 
@@ -562,7 +566,7 @@ export class CloudSyncClient implements SyncEngine {
     try {
       isNew = this.eventLog.appendRemote(event);
     } catch (error) {
-      this.log.warn('云端事件落库失败', { eventId: (event as { eventId?: unknown }).eventId, error: (error as Error).message });
+      this.log.warn('团队仓库事件落库失败', { eventId: (event as { eventId?: unknown }).eventId, error: (error as Error).message });
       return false;
     }
     if (event.lamport > this.cursorValue) {
@@ -570,16 +574,7 @@ export class CloudSyncClient implements SyncEngine {
       this.store.setCursor(this.options.projectId, this.cursorValue);
     }
     if (!isNew) return false;
-    if (event.type === EV.SNAPSHOT_CREATED) {
-      const pull = this.pullSnapshot(event)
-        .catch((error: unknown) => {
-          this.log.warn('拉取云端快照失败', { error: (error as Error).message });
-        })
-        .finally(() => {
-          this.pendingPulls.delete(pull);
-        });
-      this.pendingPulls.add(pull);
-    }
+    if (event.type === EV.SNAPSHOT_CREATED) this.rememberSnapshotEvent(event);
     for (const listener of this.listeners) {
       try {
         listener(event);
@@ -590,9 +585,64 @@ export class CloudSyncClient implements SyncEngine {
     return true;
   }
 
-  private async settlePulls(): Promise<void> {
-    for (let round = 0; round < 5 && this.pendingPulls.size > 0; round += 1) {
-      await Promise.allSettled([...this.pendingPulls]);
+  /** 记下快照事件，等本轮事件读完后按"最新优先"安排拉取。 */
+  private rememberSnapshotEvent(event: TeamEvent): void {
+    const payload = (event.payload ?? {}) as { snapshotId?: unknown; manifestHash?: unknown };
+    if (typeof payload.snapshotId !== 'string' || typeof payload.manifestHash !== 'string') return;
+    if (event.lamport > this.latestSnapshotLamport) {
+      this.latestSnapshotLamport = event.lamport;
+      this.latestSnapshotId = payload.snapshotId;
+    }
+    this.pendingSnapshotEvents.set(payload.snapshotId, event);
+  }
+
+  /**
+   * 本轮收到的快照事件：最新的一份立刻开始拉；
+   * 其余的等最新这份完成后在后台拉（加入快路径不阻塞）。
+   */
+  private startSnapshotPulls(): void {
+    if (this.pendingSnapshotEvents.size === 0) return;
+    const events = [...this.pendingSnapshotEvents.values()].sort(
+      (a, b) => b.lamport - a.lamport || b.createdAt - a.createdAt,
+    );
+    this.pendingSnapshotEvents.clear();
+    const newest = events[0]!;
+    const newestPull = this.startSnapshotPull(newest);
+    const rest = events.slice(1);
+    const startRest = (): void => {
+      if (!this.running) return;
+      for (const event of rest) this.startSnapshotPull(event);
+    };
+    if (newestPull === undefined) startRest();
+    else void newestPull.finally(startRest);
+  }
+
+  private startSnapshotPull(event: TeamEvent): Promise<void> | undefined {
+    const payload = (event.payload ?? {}) as { snapshotId?: string; manifestHash?: string };
+    if (typeof payload.snapshotId !== 'string' || typeof payload.manifestHash !== 'string') return undefined;
+    if (this.store.getSnapshot(this.options.projectId, payload.snapshotId) !== null) return undefined;
+    const existing = this.snapshotPulls.get(payload.snapshotId);
+    if (existing !== undefined) return existing;
+    const snapshotId = payload.snapshotId;
+    const pull = this.pullSnapshot(event)
+      .catch((error: unknown) => {
+        this.log.warn('拉取团队仓库快照失败', { error: (error as Error).message });
+      })
+      .finally(() => {
+        this.snapshotPulls.delete(snapshotId);
+      });
+    this.snapshotPulls.set(snapshotId, pull);
+    return pull;
+  }
+
+  /** 加入快路径：等最新快照的内容落地（最多追三轮，防止等待期间又来了更新的快照）。 */
+  private async waitForLatestSnapshot(): Promise<void> {
+    for (let round = 0; round < 3; round += 1) {
+      const id = this.latestSnapshotId;
+      if (id === null) return;
+      const pull = this.snapshotPulls.get(id);
+      if (pull === undefined) return;
+      await Promise.allSettled([pull]);
     }
   }
 
@@ -602,7 +652,7 @@ export class CloudSyncClient implements SyncEngine {
     if (this.store.getSnapshot(this.options.projectId, payload.snapshotId) !== null) return;
     const data = await this.getBlobSafe(payload.manifestHash);
     if (data === null) {
-      this.log.warn('云端缺清单 blob，稍后重试', { snapshotId: payload.snapshotId });
+      this.log.warn('团队仓库缺清单 blob，稍后重试', { snapshotId: payload.snapshotId });
       this.rememberPending(payload.snapshotId, payload.manifestHash);
       return;
     }
@@ -655,7 +705,7 @@ export class CloudSyncClient implements SyncEngine {
         this.log.warn('快照内容仍有缺失', { snapshotId, missing: result.failed.length, reason });
       }
       recovered += 1;
-      this.log.info('补齐云端快照清单', { snapshotId, reason });
+      this.log.info('补齐团队仓库快照清单', { snapshotId, reason });
     }
     return recovered;
   }
@@ -748,7 +798,7 @@ export class CloudSyncClient implements SyncEngine {
       } catch {
         // 读不到就按失败处理
       }
-      this.lastWriteError = `写入云端事件失败：${(error as Error).message}`;
+      this.lastWriteError = `写入团队仓库事件失败：${(error as Error).message}`;
       return false;
     }
   }
@@ -772,7 +822,7 @@ export class CloudSyncClient implements SyncEngine {
       const data = Buffer.from(`${batch.map((event) => JSON.stringify(event)).join('\n')}\n`, 'utf8');
       const ok = await this.createEventFile(path, data);
       if (!ok) {
-        return { pushed, blobs, failure: this.lastWriteError ?? '写入云端事件失败' };
+        return { pushed, blobs, failure: this.lastWriteError ?? '写入团队仓库事件失败' };
       }
       this.seenFiles.add(path);
       this.saveSeen();
@@ -797,7 +847,7 @@ export class CloudSyncClient implements SyncEngine {
     const result = await this.uploadEventBatchesUnlocked(own, { markSent: true });
     if (result.failure !== null) {
       this.lastWriteError = result.failure;
-      this.log.warn('云端事件推送未完成，稍后重试', { error: result.failure, pushed: result.pushed });
+      this.log.warn('团队仓库事件推送未完成，稍后重试', { error: result.failure, pushed: result.pushed });
     } else {
       this.lastWriteError = null;
     }
@@ -805,7 +855,7 @@ export class CloudSyncClient implements SyncEngine {
   }
 
   /**
-   * 首次启用云端中转时，把本地已有的全部事件（包括从旧 Hub 收到的其他成员事件）上传一次，
+   * 首次绑定团队仓库时，把本地已有的全部事件（包括从旧 Hub 收到的其他成员事件）上传一次，
    * 这样即使某个成员暂时没上线，他的历史也不会在新成员的视图里缺一块。
    * 之后只上传本机 origin 的新事件。
    */
@@ -825,11 +875,11 @@ export class CloudSyncClient implements SyncEngine {
     const result = await this.uploadEventBatchesUnlocked(events, { markSent: true });
     if (result.failure !== null) {
       this.lastWriteError = result.failure;
-      throw new Error(`把本地历史事件上传到云端信箱失败：${result.failure}`);
+      throw new Error(`把本地历史事件上传到团队仓库失败：${result.failure}`);
     }
     this.seeded = true;
     this.metaSet('seeded', '1');
-    this.log.info('本地历史事件已上传到云端信箱', { events: result.pushed, blobs: result.blobs });
+    this.log.info('本地历史事件已上传到团队仓库', { events: result.pushed, blobs: result.blobs });
   }
 
   /* ------------------------------ 在线心跳 ----------------------------- */
@@ -848,8 +898,8 @@ export class CloudSyncClient implements SyncEngine {
         `${PRESENCE_PREFIX}${this.options.memberId}`,
       );
     } catch (error) {
-      this.lastWriteError = `云端状态上报失败：${(error as Error).message}`;
-      this.log.warn('云端状态上报失败', { error: (error as Error).message });
+      this.lastWriteError = `团队仓库状态上报失败：${(error as Error).message}`;
+      this.log.warn('团队仓库状态上报失败', { error: (error as Error).message });
     }
   }
 

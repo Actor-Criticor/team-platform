@@ -60,8 +60,9 @@ import { createHttpServer, type ComputeSurface, type HttpDeps } from './http.ts'
 import { applyEventProjection } from './projector.ts';
 import { buildInvite as buildInvitePackage, parseInvite } from './invite.ts';
 import { hubPortOf, orderHubCandidates, pickHubCandidate } from './hub-select.ts';
-import { ValidationError, requireEnum, requireKnownKeys, requireString } from './validate.ts';
+import { ValidationError, requireKnownKeys, requireString } from './validate.ts';
 import { materializeSnapshot as materializeSnapshotFromMain } from './snapshot.ts';
+import { publicCloud } from './services.ts';
 import { ToolRegistry } from './tool-registry.ts';
 
 import type {
@@ -73,7 +74,6 @@ import type {
 } from '../../packages/protocol/contracts.ts';
 import type {
   Actor,
-  CloudProvider,
   CloudSettings,
   PresenceState,
   Project,
@@ -94,7 +94,7 @@ export type TeamdOptions = {
   displayName?: string;
   /** 测试用：关闭日志落盘 */
   quiet?: boolean;
-  /** 测试用：云端中转轮询间隔（默认 15s） */
+  /** 测试用：团队仓库轮询间隔（默认 15s） */
   cloudPollMs?: number;
 };
 
@@ -114,6 +114,8 @@ export type Teamd = {
     name: string;
     displayName?: string;
     deviceName?: string;
+    /** 团队仓库（Gitee 仓库地址+令牌）；新队伍必填，缺省仅供旧项目/测试兼容。 */
+    cloud?: unknown;
   }): Promise<{ project: Project; invite: string }>;
   joinProject(input: {
     invite: string;
@@ -123,7 +125,7 @@ export type Teamd = {
   }): Promise<Record<string, unknown>>;
   materializeSnapshot(): number;
   buildInvite(project: Project): string;
-  /** 云端中转配置（仅队长可改；传 {enabled:false} 停用） */
+  /** 旧项目一次性绑定团队仓库（0.4.0 之前创建的项目没有 cloud；绑定后锁定） */
   setCloud(input: unknown): Promise<Record<string, unknown>>;
   state(): {
     projectId: string | null;
@@ -582,10 +584,10 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     tracker.refresh();
     tracker.startWatching();
 
-    // ---- 同步通道：云端中转（v0.3.5）优先；没配置才走本地 Hub ----
+    // ---- 同步通道：团队仓库（Gitee）优先；旧项目没绑定时才走本地 Hub 兼容路径 ----
     const cloud = project.cloud;
     if (cloud !== undefined && cloud.token !== '') {
-      log.info('使用云端中转', { provider: cloud.provider, repo: `${cloud.owner}/${cloud.repo}` });
+      log.info('使用团队仓库', { provider: cloud.provider, repo: `${cloud.owner}/${cloud.repo}` });
       sync = new CloudSyncClient({
         cloud,
         projectId,
@@ -700,10 +702,73 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     }
   }
 
+  /**
+   * 解析"团队仓库"入参（Gitee 仓库地址 + 令牌 + 可选分支/API 地址）。
+   * 只做形状校验，不探测、不落库。
+   */
+  function parseCloudBinding(raw: unknown, where: string): CloudSettings {
+    const body = requireKnownKeys(raw, ['provider', 'repo', 'token', 'branch', 'apiBase'], where);
+    if (body.provider !== undefined && body.provider !== 'gitee') {
+      throw new ValidationError('BAD_INPUT', '只支持 Gitee 团队仓库（provider 必须是 gitee）');
+    }
+    const repoText = requireString(body.repo, 'Gitee 仓库地址', { max: 300 });
+    const parsed = parseCloudRepo(repoText);
+    if (parsed === null) {
+      throw new ValidationError(
+        'BAD_INPUT',
+        '仓库地址格式不对：应形如 https://gitee.com/用户名/仓库名（只支持 Gitee 私有仓库）',
+      );
+    }
+    const token = requireString(body.token, '私人令牌', { max: 300 });
+    const branchInput = requireString(body.branch, '分支', { max: 120, optional: true, allowEmpty: true });
+    const apiBaseInput = requireString(body.apiBase, 'API 地址', { max: 300, optional: true, allowEmpty: true });
+    return {
+      provider: 'gitee',
+      owner: parsed.owner,
+      repo: parsed.repo,
+      token,
+      ...(branchInput !== '' ? { branch: branchInput } : {}),
+      ...(apiBaseInput !== '' ? { apiBase: apiBaseInput } : {}),
+    };
+  }
+
+  /**
+   * 校验并探测团队仓库，返回固定下来的配置（补上解析出的分支）。
+   *  - 新队伍：仓库里不能出现过 events/、objects/、presence/（别人用过的不行）；
+   *  - 旧项目一次性绑定：允许仓库里已有历史，只校验它可读。
+   */
+  async function checkCloudBinding(input: CloudSettings, options: { requireClean: boolean }): Promise<CloudSettings> {
+    const repo = new CloudRepo(input, { log: log.child('cloud') });
+    let info: { branch: string };
+    try {
+      info = await repo.probe();
+    } catch (error) {
+      throw new ValidationError('CLOUD_UNREACHABLE', `连接团队仓库失败：${(error as Error).message}`);
+    }
+    if (options.requireClean) {
+      const occupied: string[] = [];
+      try {
+        for (const pathName of ['events', 'objects', 'presence']) {
+          if (await repo.pathExists(pathName)) occupied.push(`${pathName}/`);
+        }
+      } catch (error) {
+        throw new ValidationError('CLOUD_UNREACHABLE', `检查团队仓库是否被占用时失败：${(error as Error).message}`);
+      }
+      if (occupied.length > 0) {
+        throw new ValidationError(
+          'CLOUD_REPO_IN_USE',
+          `这个 Gitee 仓库已经被别的队伍或旧版本使用过（存在 ${occupied.join('、')}），请新建一个干净的私有仓库再发起队伍`,
+        );
+      }
+    }
+    return { ...input, branch: info.branch };
+  }
+
   async function createProject(input: {
     name: string;
     displayName?: string;
     deviceName?: string;
+    cloud?: unknown;
   }): Promise<{ project: Project; invite: string }> {
     // 防护：本机已有项目时禁止再建（避免误操作/异常启动把旧项目顶掉）
     const existingProjects = store.listProjects();
@@ -719,6 +784,10 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
       );
     }
     const displayName = input.displayName?.trim() || config.displayName || defaultDisplayName();
+    // 团队仓库先校验、再落库：校验失败不留下任何项目/绑定。
+    const cloudInput =
+      input.cloud === undefined || input.cloud === null ? null : parseCloudBinding(input.cloud, '团队仓库参数');
+    const cloud = cloudInput === null ? null : await checkCloudBinding(cloudInput, { requireClean: true });
     const projectId = newId('p');
     const project: Project = {
       projectId,
@@ -728,6 +797,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
       inviteSecret: randomBytes(16).toString('hex'),
       hubUrls: bootstrapUrls(hubPortOf(config.hubUrl), [config.hubUrl]),
       settings: { ...DEFAULT_SETTINGS },
+      ...(cloud === null ? {} : { cloud }),
     };
     store.putProject(project);
     config = { ...config, projectId, displayName };
@@ -779,26 +849,46 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
         projectName: invite.projectName,
         projectId: invite.projectId,
         hubUrls: invite.hubUrls,
-        cloud: invite.cloud === undefined ? null : { provider: invite.cloud.provider, owner: invite.cloud.owner, repo: invite.cloud.repo },
+        cloud:
+          invite.cloud === undefined
+            ? null
+            : {
+                provider: invite.cloud.provider,
+                owner: invite.cloud.owner,
+                repo: invite.cloud.repo,
+                ...(invite.cloud.branch ? { branch: invite.cloud.branch } : {}),
+              },
       };
     }
     const existing = store.getProject(invite.projectId);
     if (existing !== null && existing.inviteSecret !== invite.secret) {
       throw new Error('邀请包密钥与本地记录不一致');
     }
-    // 重新加入时用最新邀请包里的 Hub / 云端配置（旧邀请包可能指向过期地址或不含云端配置）
+    /**
+     * 重新加入/导入新邀请包：
+     *  - 团队仓库只在"本地尚未绑定"时从邀请包补上（旧项目迁移）；
+     *  - 已绑定就锁定，邀请包里的不同仓库配置被忽略，不会被换掉；
+     *  - Hub 地址只用于旧项目未绑定前的兼容路径。
+     */
     if (existing !== null) {
       let changed = false;
       if (Array.isArray(invite.hubUrls) && invite.hubUrls.length > 0) {
         existing.hubUrls = invite.hubUrls;
         changed = true;
       }
-      if (invite.cloud !== undefined) {
+      if (existing.cloud === undefined && invite.cloud !== undefined) {
         existing.cloud = invite.cloud;
         changed = true;
-      } else if (existing.cloud !== undefined) {
-        delete existing.cloud;
-        changed = true;
+        log.info('已从邀请包导入团队仓库配置', { repo: `${invite.cloud.owner}/${invite.cloud.repo}` });
+      } else if (
+        existing.cloud !== undefined &&
+        invite.cloud !== undefined &&
+        (existing.cloud.owner !== invite.cloud.owner || existing.cloud.repo !== invite.cloud.repo)
+      ) {
+        log.warn('本地已绑定团队仓库，忽略邀请包里的不同仓库', {
+          local: `${existing.cloud.owner}/${existing.cloud.repo}`,
+          invite: `${invite.cloud.owner}/${invite.cloud.repo}`,
+        });
       }
       if (changed) store.putProject(existing);
     }
@@ -827,29 +917,36 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     } catch (error) {
       log.warn('已加入项目，但绑定写入失败', { error: (error as Error).message });
     }
+    // 已有成员导入新邀请包（旧项目迁移）时不重复发 member.joined，也不改角色。
+    const memberRow = store.getMember(invite.projectId, config.memberId);
+    const alreadyMember = memberRow !== null && memberRow.status === 'active';
+    const role = memberRow?.role ?? 'member';
     store.putMember({
       projectId: invite.projectId,
       memberId: config.memberId,
       displayName,
-      role: 'member',
+      role,
       deviceName: input.deviceName?.trim() || hostName(),
       publicKey: store.getIdentity()?.publicKey ?? '',
-      joinedAt: Date.now(),
+      joinedAt: memberRow?.joinedAt ?? Date.now(),
       leftAt: null,
       status: 'active',
     });
     await buildRuntime();
-    bus.emit(
-      EV.MEMBER_JOINED,
-      {
-        memberId: config.memberId,
-        displayName,
-        role: 'member',
-        deviceName: input.deviceName ?? hostName(),
-      },
-      [`member:${config.memberId}`],
-    );
+    if (!alreadyMember) {
+      bus.emit(
+        EV.MEMBER_JOINED,
+        {
+          memberId: config.memberId,
+          displayName,
+          role,
+          deviceName: input.deviceName ?? hostName(),
+        },
+        [`member:${config.memberId}`],
+      );
+    }
     if (sync !== null) {
+      // 加入快路径：pullOnce 只等最新快照可用，历史内容后台补。
       await sync.pullOnce();
       const latest = store.latestSnapshot(invite.projectId);
       if (latest !== null) tracker?.setBase(latest);
@@ -876,65 +973,31 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     };
   }
 
-  /** 云端中转设置（仅队长可改）：先探测仓库，再切换运行时。 */
+  /**
+   * 旧项目一次性绑定团队仓库（0.4.0 之前建的项目没有 cloud）。
+   *  - 已绑定：一律 409，不能再改；
+   *  - 未绑定：探测仓库后写入并锁定，自动补种本机历史事件；
+   *  - 不再区分发起人：任何成员都可以完成这一次绑定，建议由队长操作后重新发邀请包。
+   */
   async function setCloud(input: unknown): Promise<Record<string, unknown>> {
     if (currentProjectId === null) throw new ValidationError('NO_PROJECT', '本机尚未加入项目');
     const project = store.getProject(currentProjectId);
     if (project === null) throw new ValidationError('NO_PROJECT', '项目不存在');
-    if (project.leaderId !== config.memberId) throw new ValidationError('FORBIDDEN', '只有队长可以修改云端中转');
-    const body = requireKnownKeys(input, ['enabled', 'provider', 'repo', 'token', 'branch', 'apiBase'], '云端中转参数');
-    if (body.enabled === false) {
-      if (project.cloud !== undefined) {
-        delete project.cloud;
-        store.putProject(project);
-        await buildRuntime();
-      }
-      return { ok: true, mode: 'hub', cloud: null };
+    if (project.cloud !== undefined) {
+      throw new ValidationError(
+        'CLOUD_LOCKED',
+        '团队仓库在建队/绑定时已经固定，不能更换；要换仓库请重新发起队伍',
+        409,
+      );
     }
-    const repoText = requireString(body.repo, '仓库地址', { max: 300 });
-    const detected: CloudProvider = /github\.com/i.test(repoText) ? 'github' : 'gitee';
-    const provider =
-      body.provider === undefined ? detected : requireEnum(body.provider, ['gitee', 'github'] as const, 'provider');
-    const parsed = parseCloudRepo(repoText, provider);
-    if (parsed === null) {
-      throw new ValidationError('BAD_INPUT', '仓库地址格式不对，应形如 https://gitee.com/用户名/仓库名');
-    }
-    const tokenInput = requireString(body.token, '令牌', { max: 300, optional: true, allowEmpty: true });
-    const token = tokenInput !== '' ? tokenInput : (project.cloud?.token ?? '');
-    if (token === '') {
-      throw new ValidationError('BAD_INPUT', '请填写仓库令牌（Gitee 私人令牌，勾选 projects 权限）');
-    }
-    const branchInput = requireString(body.branch, '分支', { max: 120, optional: true, allowEmpty: true });
-    const apiBaseInput = requireString(body.apiBase, 'API 地址', { max: 300, optional: true, allowEmpty: true });
-    const next: CloudSettings = {
-      provider: parsed.provider,
-      owner: parsed.owner,
-      repo: parsed.repo,
-      token,
-      ...(branchInput !== '' ? { branch: branchInput } : {}),
-      ...(apiBaseInput !== '' ? { apiBase: apiBaseInput } : {}),
-    };
-    const probe = new CloudRepo(next, { log: log.child('cloud') });
-    try {
-      await probe.probe();
-    } catch (error) {
-      throw new ValidationError('CLOUD_UNREACHABLE', `连接云端仓库失败：${(error as Error).message}`);
-    }
-    project.cloud = next;
+    const cloudInput = parseCloudBinding(input, '团队仓库参数');
+    // 旧项目允许仓库里已有历史（例如中途换过测试仓库）；新队伍才要求干净仓库。
+    const bound = await checkCloudBinding(cloudInput, { requireClean: false });
+    project.cloud = bound;
     store.putProject(project);
     await buildRuntime();
-    log.info('云端中转已配置', { provider: next.provider, repo: `${next.owner}/${next.repo}` });
-    return {
-      ok: true,
-      mode: 'cloud',
-      cloud: {
-        provider: next.provider,
-        owner: next.owner,
-        repo: next.repo,
-        ...(next.branch ? { branch: next.branch } : {}),
-        webUrl: probe.webUrl,
-      },
-    };
+    log.info('旧项目已绑定团队仓库', { repo: `${bound.owner}/${bound.repo}`, branch: bound.branch });
+    return { ok: true, bound: true, cloud: publicCloud(bound) };
   }
 
   /**

@@ -39,7 +39,7 @@ async function startNode(root: string, label: string, dataDir?: string): Promise
   return node;
 }
 
-test('云端中转：A 提交 → 云端信箱 → B 加入并同步；审批事件回传；B 离线期间 A 的提交重启后补齐', async () => {
+test('团队仓库：建队即配置 → 邀请包即最终版；加入直接拉取/上传；审批事件回传；离线重启补齐', async () => {
   const cloud = await createMockCloud({ token: 'test-token', failWrites: 2 });
   cleanups.push(() => cloud.stop());
   const root = makeTempDir('team-cloud-');
@@ -48,37 +48,40 @@ test('云端中转：A 提交 → 云端信箱 → B 加入并同步；审批事
   const a = await startNode(root, '甲');
   const created = await httpJson<{ project: { projectId: string }; invite: string }>(a.url, 'POST', '/api/projects', {
     name: '云端协作',
+    cloud: { repo: 'https://gitee.com/team/mailbox', token: 'test-token', apiBase: cloud.apiBase },
   });
   assert.equal(created.status, 200, JSON.stringify(created.data));
   const projectId = created.data.project.projectId;
 
-  // 未启用前是本地 Hub 模式
-  const before = await httpJson(a.url, 'GET', '/api/project/cloud');
-  assert.equal(before.status, 200);
-  assert.equal(before.data.mode, 'hub');
-  assert.equal(before.data.canEdit, true);
+  // 建队即绑定团队仓库；返回的邀请包就是最终版
+  const parsedInvite = parseInvite(created.data.invite);
+  assert.equal(parsedInvite.cloud?.provider, 'gitee');
+  assert.equal(parsedInvite.cloud?.owner, 'team');
+  assert.equal(parsedInvite.cloud?.repo, 'mailbox');
+  assert.equal(parsedInvite.cloud?.branch, 'master');
+  assert.equal(parsedInvite.cloud?.apiBase, cloud.apiBase);
+  assert.equal(a.teamd.store.getProject(projectId)?.cloud?.repo, 'mailbox');
 
-  const configured = await httpJson(a.url, 'POST', '/api/project/cloud', {
-    enabled: true,
-    provider: 'gitee',
-    repo: 'https://gitee.com/team/mailbox',
-    token: 'test-token',
-    apiBase: cloud.apiBase,
-  });
-  assert.equal(configured.status, 200, JSON.stringify(configured.data));
-  assert.equal(configured.data.mode, 'cloud');
-  assert.equal(configured.data.cloud.owner, 'team');
+  // 只读的团队仓库信息：没有模式/可编辑字段
+  const info = await httpJson(a.url, 'GET', '/api/project/cloud');
+  assert.equal(info.status, 200);
+  assert.equal(info.data.bound, true);
+  assert.equal(info.data.locked, true);
+  assert.equal(info.data.cloud.webUrl, 'https://gitee.com/team/mailbox');
+  assert.equal(info.data.cloud.hasToken, true);
+  assert.equal(info.data.mode, undefined);
+  assert.equal(info.data.canEdit, undefined);
+  assert.equal(JSON.stringify(info.data).includes('test-token'), false, '接口不回传令牌');
 
   // 云端出现事件批次与内容（seed / outbox）
-  await waitFor('云端收到事件批次', 15_000, () => cloud.commits.some((commit) => commit.paths.some((p) => p.startsWith('events/'))));
-  await waitFor('云端出现在线心跳', 15_000, () => [...cloud.files.keys()].some((k) => k.startsWith('presence/')));
+  await waitFor('团队仓库收到事件批次', 15_000, () => cloud.commits.some((commit) => commit.paths.some((p) => p.startsWith('events/'))));
+  await waitFor('团队仓库出现在线心跳', 15_000, () => [...cloud.files.keys()].some((k) => k.startsWith('presence/')));
 
+  // 任何成员都能复制邀请包（这里由创建者再取一次，内容仍带团队仓库）
   const inviteRes = await httpJson<{ invite: string }>(a.url, 'POST', `/api/projects/${projectId}/invite`, {});
   assert.equal(inviteRes.status, 200);
   const invite = inviteRes.data.invite;
-  const parsedInvite = parseInvite(invite);
-  assert.equal(parsedInvite.cloud?.provider, 'gitee');
-  assert.equal(parsedInvite.cloud?.repo, 'mailbox');
+  assert.equal(parseInvite(invite).cloud?.repo, 'mailbox');
 
   // A 提交：一个文本 + 一个超过 5MB 的二进制（走分块）
   writeFileAtomic(path.join(repoDir(a), 'code/a.py'), 'print("云端")\n');
@@ -90,7 +93,7 @@ test('云端中转：A 提交 → 云端信箱 → B 加入并同步；审批事
   assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
   assert.equal(submitted.data.status, 'accepted');
   const snap1 = submitted.data.snapshotId;
-  await waitFor('云端收到分块对象', 20_000, () => [...cloud.files.keys()].some((key) => /^objects\/[0-9a-f]{64}\/m$/.test(key)));
+  await waitFor('团队仓库收到分块对象', 20_000, () => [...cloud.files.keys()].some((key) => /^objects\/[0-9a-f]{64}\/m$/.test(key)));
 
   const b = await startNode(root, '乙');
   const joined = await httpJson(b.url, 'POST', '/api/join', { invite, displayName: '李同学' });
@@ -119,12 +122,26 @@ test('云端中转：A 提交 → 云端信箱 → B 加入并同步；审批事
     }
   });
 
-  // 非队长不能改云端配置
-  const forbidden = await httpJson(b.url, 'POST', '/api/project/cloud', { enabled: false });
-  assert.equal(forbidden.status, 400, JSON.stringify(forbidden.data));
+  // 团队仓库建好后锁定：成员不能绑定/换仓库/停用；任何成员都能取邀请包
+  const locked = await httpJson(b.url, 'POST', '/api/project/cloud', {
+    repo: 'https://gitee.com/team/other',
+    token: 'test-token',
+    apiBase: cloud.apiBase,
+  });
+  assert.equal(locked.status, 409, JSON.stringify(locked.data));
+  assert.equal(locked.data.code, 'CLOUD_LOCKED');
+  const disabled = await httpJson(b.url, 'POST', '/api/project/cloud', { enabled: false });
+  assert.equal(disabled.status, 409, JSON.stringify(disabled.data));
+  assert.equal(b.teamd.store.getProject(projectId)?.cloud?.repo, 'mailbox');
   const infoB = await httpJson(b.url, 'GET', '/api/project/cloud');
-  assert.equal(infoB.data.mode, 'cloud');
-  assert.equal(infoB.data.canEdit, false);
+  assert.equal(infoB.data.bound, true);
+  assert.equal(infoB.data.locked, true);
+  assert.equal(infoB.data.cloud.webUrl, 'https://gitee.com/team/mailbox');
+  assert.equal(infoB.data.mode, undefined);
+  assert.equal(infoB.data.canEdit, undefined);
+  const inviteByB = await httpJson<{ invite: string }>(b.url, 'POST', `/api/projects/${projectId}/invite`, {});
+  assert.equal(inviteByB.status, 200);
+  assert.equal(parseInvite(inviteByB.data.invite).cloud?.repo, 'mailbox');
 
   // 审批链：A 提交（审批人=李同学）→ B 批准 → A 收到新快照
   writeFileAtomic(path.join(repoDir(a), 'code/b.py'), 'x=1\n');
@@ -143,7 +160,7 @@ test('云端中转：A 提交 → 云端信箱 → B 加入并同步；审批事
     return latest !== null && latest.files['code/b.py'] !== undefined;
   });
 
-  // B 离线；A 再提交；B 重启后从信箱补齐
+  // B 离线；A 再提交；B 重启后从团队仓库补齐
   await b.teamd.stop();
   writeFileAtomic(path.join(repoDir(a), 'code/c.py'), 'z=3\n');
   const offline = await httpJson<{ snapshotId: string }>(a.url, 'POST', `/api/projects/${projectId}/submit`, {
@@ -170,30 +187,32 @@ test('云端中转：A 提交 → 云端信箱 → B 加入并同步；审批事
   assert.ok([...cloud.files.keys()].filter((key) => key.startsWith('objects/')).length >= 3);
 });
 
-test('云端中转：停用后邀请包回到本地 Hub，云端配置被清掉', async () => {
+test('团队仓库：建队后锁定，不能再绑定、换仓库或停用', async () => {
   const cloud = await createMockCloud({ token: 'test-token' });
   cleanups.push(() => cloud.stop());
-  const root = makeTempDir('team-cloud-off-');
+  const root = makeTempDir('team-cloud-lock-');
   cleanups.push(async () => removeTree(root));
   const a = await startNode(root, '甲');
-  const created = await httpJson<{ project: { projectId: string } }>(a.url, 'POST', '/api/projects', { name: '开关测试' });
-  assert.equal(created.status, 200);
+  const created = await httpJson<{ project: { projectId: string }; invite: string }>(a.url, 'POST', '/api/projects', {
+    name: '锁定测试',
+    cloud: { repo: 'team/mailbox', token: 'test-token', apiBase: cloud.apiBase },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
   const projectId = created.data.project.projectId;
-  const configured = await httpJson(a.url, 'POST', '/api/project/cloud', {
-    enabled: true,
-    provider: 'gitee',
-    repo: 'team/mailbox',
+  assert.equal(parseInvite(created.data.invite).cloud?.branch, 'master');
+
+  const rebind = await httpJson(a.url, 'POST', '/api/project/cloud', {
+    repo: 'team/other',
     token: 'test-token',
     apiBase: cloud.apiBase,
   });
-  assert.equal(configured.status, 200, JSON.stringify(configured.data));
-  const withCloud = await httpJson<{ invite: string }>(a.url, 'POST', `/api/projects/${projectId}/invite`, {});
-  assert.equal(parseInvite(withCloud.data.invite).cloud?.repo, 'mailbox');
-
+  assert.equal(rebind.status, 409, JSON.stringify(rebind.data));
+  assert.equal(rebind.data.code, 'CLOUD_LOCKED');
   const disabled = await httpJson(a.url, 'POST', '/api/project/cloud', { enabled: false });
-  assert.equal(disabled.status, 200, JSON.stringify(disabled.data));
-  assert.equal(disabled.data.mode, 'hub');
-  const withoutCloud = await httpJson<{ invite: string }>(a.url, 'POST', `/api/projects/${projectId}/invite`, {});
-  assert.equal(parseInvite(withoutCloud.data.invite).cloud, undefined);
-  assert.equal(a.teamd.store.getProject(projectId)?.cloud, undefined);
+  assert.equal(disabled.status, 409, JSON.stringify(disabled.data));
+  const info = await httpJson(a.url, 'GET', '/api/project/cloud');
+  assert.equal(info.data.bound, true);
+  assert.equal(info.data.locked, true);
+  assert.equal(a.teamd.store.getProject(projectId)?.cloud?.repo, 'mailbox');
+  assert.equal(a.teamd.store.getProject(projectId)?.cloud?.branch, 'master');
 });

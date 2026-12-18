@@ -53,7 +53,7 @@ import { exists, probeTeamd, requestJson, appendLine, readTailLines } from './li
 export const name = 'team-platform';
 
 /** 插件版本；浏览器面板会显示它，用来确认"看到的是不是新包"。 */
-export const PLUGIN_VERSION = '0.3.5';
+export const PLUGIN_VERSION = '0.4.0';
 
 /** 需要的服务。`tools` 用来做作用域注册；缺了就不激活。 */
 export const inject = ['systemPrompt', 'tools'];

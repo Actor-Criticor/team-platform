@@ -6,15 +6,29 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 
+/**
+ * 测试用「假 Gitee」：内存仓库 + Contents/raw/commits 三组接口。
+ * 只实现 CloudRepo 用到的形状，不模拟网络延迟；可用 failWrites 模拟并发写冲突。
+ * `beforeRead` 可在某个文件被 raw 读取前挂起（加入快路径测试用）；`seed` 预置已有文件/提交（占用检查测试用）。
+ */
 export type MockCloud = {
   apiBase: string;
   files: Map<string, Buffer>;
   commits: Array<{ sha: string; message: string; paths: string[] }>;
   requests: { count: number };
+  /** 预置一个文件（不经过 API，直接写入内存仓库 + 一条提交记录）。 */
+  seed(path: string, data: Buffer | string, message?: string): void;
   stop(): Promise<void>;
 };
 
-export async function createMockCloud(options: { token?: string; failWrites?: number; conflictWrites?: number } = {}): Promise<MockCloud> {
+export async function createMockCloud(
+  options: {
+    token?: string;
+    failWrites?: number;
+    conflictWrites?: number;
+    beforeRead?: (path: string) => Promise<void> | void;
+  } = {},
+): Promise<MockCloud> {
   const token = options.token ?? 'test-token';
   let failWrites = options.failWrites ?? 0;
   let conflictWrites = options.conflictWrites ?? 0;
@@ -71,6 +85,7 @@ export async function createMockCloud(options: { token?: string; failWrites?: nu
       const rawMatch = /^\/repos\/[^/]+\/[^/]+\/raw\/(.+)$/.exec(pathname);
       if (method === 'GET' && rawMatch !== null) {
         const filePath = decodeURIComponent(rawMatch[1]!);
+        if (options.beforeRead !== undefined) await options.beforeRead(filePath);
         const data = files.get(filePath);
         if (data === undefined) {
           sendJson(res, 404, { message: 'not found' });
@@ -155,6 +170,11 @@ export async function createMockCloud(options: { token?: string; failWrites?: nu
     files,
     commits,
     requests,
+    seed(filePath: string, data: Buffer | string, message = `seed:${filePath}`) {
+      files.set(filePath, Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'));
+      seq += 1;
+      commits.unshift({ sha: `s${seq.toString(16).padStart(8, '0')}`, message, paths: [filePath] });
+    },
     async stop() {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

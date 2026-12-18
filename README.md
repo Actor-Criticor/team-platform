@@ -11,7 +11,7 @@
 ```powershell
 node --version                 # 需要 >= 22.18
 npm run start                  # 起本机 teamd，默认 http://127.0.0.1:7788
-npm run hub                    # 起中转 Hub，默认 7301（可选，跨机才需要）
+npm run hub                    # 起中转 Hub，默认 7301（仅旧项目兼容/测试用；新队伍用 Gitee 团队仓库）
 npm test                       # 全量测试
 ```
 
@@ -21,10 +21,10 @@ npm test                       # 全量测试
 
 ## 三分钟走一遍
 
-1. `npm run start`，浏览器开 `http://127.0.0.1:7788` 就是工作台（建项目、粘贴邀请包、看变更、提交、审批）。
-2. 主节点建项目 → 生成邀请包 → 队友在另一台机器 `POST /api/join`。
+1. `npm run start`，浏览器开 `http://127.0.0.1:7788` 就是工作台（建队伍、粘贴邀请包、看变更、提交、审批）。
+2. 主节点在欢迎页「发起组队」：填项目名 + Gitee 私有仓库地址 + `projects` 私人令牌 → 直接得到最终邀请包 → 队友粘贴邀请包加入（不用注册 Gitee）。
 3. 队友改文件 → `POST /api/projects/:pid/submit`：能自动合的直接进主干，冲突返回 409 并生成冲突记录，主干保留先到版本。
-4. 队长在工作台 approve / reject / resolve，冲突裁决前会先把暂存清单里缺的文件从 Hub 拉齐，拉不到就拒绝写主干（`BLOB_MISSING`）。
+4. 审批人（提交时指定的人）在工作台 approve / reject；冲突由目录负责人裁决（没有负责人默认队长）；裁决前会先把暂存清单里缺的文件拉齐，拉不到就拒绝写主干（`BLOB_MISSING`）。
 
 
 ## 作为 DSH 插件安装
@@ -35,24 +35,24 @@ npm test                       # 全量测试
 
 **DSH 应用内「添加插件」弹窗**可以装，但它是**输入式安装器**（不是商店，不能搜索）：只接受「npm 包名 / GitHub 仓库地址 / 本地目录路径」三种来源。
 
-- **GitHub 地址（最省事，仓库必须是公开的）**：本插件单独发布在
+- **GitHub 仓库地址（只是插件安装源，与团队仓库无关；仓库必须是公开的）**：本插件单独发布在
   [dsh-plugin-team-platform（独立仓库）](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，
   在弹窗里粘贴 `https://github.com/Actor-Criticor/dsh-plugin-team-platform` → 安装 → 重启 DSH。
-- **本地目录**：把 `dsh-plugin-team-platform-0.3.5.tgz` 解压后，粘贴解压出来的 `package` 目录路径。
+- **本地目录**：把 `dsh-plugin-team-platform-0.4.0.tgz` 解压后，粘贴解压出来的 `package` 目录路径。
 - **npm 包名**：插件发布到 npm 后，直接输入 `dsh-plugin-team-platform`（弹窗里的「安装源」只对这种方式生效）。
 
 不习惯用弹窗的话，命令行安装方式如下。
 
 ### 给别人装（最简单：发一个 tgz）
 
-把 `dsh-plugin-team-platform-0.3.5.tgz` 发给对方（在 `dist/` 或用 `cd plugin && npm pack` 生成），对方在自己的电脑上执行：
+把 `dsh-plugin-team-platform-0.4.0.tgz` 发给对方（在 `dist/` 或用 `cd plugin && npm pack` 生成），对方在自己的电脑上执行：
 
 ```bash
 # Windows（路径换成实际位置）
-dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.3.5.tgz
+dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.4.0.tgz
 
 # macOS / Linux
-dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.3.5.tgz
+dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.4.0.tgz
 ```
 
 然后**重启 DSH**，左侧会出现「团队」图标。点开 → 选择/打开工作区 → 打开二级开关即可（首次会让你建项目或粘贴邀请包）。
@@ -80,10 +80,11 @@ dsh plugin --profile web add file:/path/to/team-platform/plugin
 ### 多人协作时要注意
 
 - **每个人都要装插件**：工作台和各人的 teamd 都在各自电脑上跑，插件只负责把本机团队环境拉起来。
-- **物理异地（不同局域网）→ 用云端中转**：队长在工作台顶栏「云端」里填一个 Gitee 私有仓库 + 团队令牌；启用后到 DSH 侧边栏「邀请队友」重新复制邀请包，另外两人粘贴加入即可（不用注册 Gitee）。不再依赖任何人常开、不需要公网 IP/隧道。完整步骤与排障见 [`docs/云端中转.md`](docs/云端中转.md)。
-- **同网/测试仍可用本地 Hub**：跨机协作时 Hub 默认在本机 7301 端口；同一局域网最省事。云端模式下不使用本地 Hub。
-- **邀请包加入**：建项目的人生成邀请包，其他人通过工作台上的「加入项目」粘贴邀请包即可；仓库文件夹名由项目 ID 派生，全员一致。**启用云端后必须重新复制邀请包**（旧包不含云端配置）。
-- **云端容量**：Gitee 免费私有仓库单仓 500MB；本平台按内容去重上传所有历史版本，按"项目总量 ≤300MB"验收。接近上限前需多仓库/清理能力（尚未实现），不要直接换仓。
+- **团队仓库（Gitee）**：发起组队时一次填好 Gitee 私有仓库地址 + 私人令牌；创建成功即开始团队仓库同步，返回的邀请包就是最终版。队友粘贴邀请包即可加入（不用注册 Gitee、不用再配置）。不再依赖任何人常开、不需要公网 IP/隧道。
+- **仓库建好后锁定**：地址、分支、令牌都不可更改；工作台顶栏「团队仓库」只读显示。换仓库 = 重新发起队伍。完整步骤与排障见 [`docs/团队仓库.md`](docs/团队仓库.md)。
+- **本地 Hub 仅兼容/测试**：0.4.0 之前创建的旧项目未迁移前仍可走本地 Hub；界面不提供 Hub 选项。旧项目在「团队仓库」里一次性绑定并重新发邀请包，成员导入新邀请包即可迁移。
+- **邀请包**：建队成功弹窗、工作台顶栏「邀请」、DSH 侧边栏「邀请队友」都能复制（任何成员均可）；仓库文件夹名由项目 ID 派生，全员一致。
+- **团队仓库容量**：Gitee 免费私有仓库单仓 500MB；本平台按内容去重上传所有历史版本，按"项目总量 ≤300MB"验收。接近上限前需多仓库/清理能力（尚未实现），不要直接换仓。
 
 ## 传到 GitHub
 
@@ -105,7 +106,7 @@ packages/
   platform/   文件、进程、时钟、网络等系统能力（唯一允许碰 fs/os/child_process 的层）
   protocol/   类型、事件常量、契约接口、事件校验
   core/       事件日志后的 SQLite、CAS、清单、合并、工作副本、提交、分类、台账
-  sync/       Lamport、事件日志、blob 同步、在场、Hub 客户端、云端中转（cloud.ts / cloud-repo.ts）
+  sync/       Lamport、事件日志、blob 同步、在场、Hub 客户端、团队仓库（cloud.ts / cloud-repo.ts）
   hub/        中转服务器（只转发与存储，不做业务裁决）
   compute/    算力：状态机、贪心匹配、租约、协商、执行器（可整目录删除）
 apps/
@@ -161,7 +162,7 @@ docs/代码地图.md      模块职责、数据流、改动指引、已知债务
 ## 文档
 
 - `docs/代码地图.md`：模块职责、数据流、**改哪里该动哪个文件**、已知债务
-- `docs/云端中转.md`：物理异地协作（Gitee 私有仓库当信箱）的配置、验证、排障、实测数据
+- `docs/团队仓库.md`：团队仓库（Gitee 私有仓库）的发起组队、加入、锁定、旧项目迁移、排障、实测数据
 - `docs/contracts/01-data-model.md`：SQLite 表、对象库布局、目录结构
 - `docs/contracts/02-protocol.md`：事件类型、Hub 中转、teamd HTTP API、错误码
 - `docs/contracts/03-tools.md`：团队工具（原生作用域注册）与面板接口

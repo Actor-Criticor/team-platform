@@ -17,30 +17,25 @@ function project(cloud?: Project['cloud']): Project {
   };
 }
 
-test('parseCloudRepo：Gitee / GitHub 地址与 owner/repo 简写', () => {
-  assert.deepEqual(parseCloudRepo('https://gitee.com/actor-critic-gitee/testing', 'gitee'), {
+test('parseCloudRepo：只认 Gitee 地址与 owner/repo 简写，GitHub 一律拒绝', () => {
+  assert.deepEqual(parseCloudRepo('https://gitee.com/actor-critic-gitee/testing'), {
     provider: 'gitee',
     owner: 'actor-critic-gitee',
     repo: 'testing',
   });
-  assert.deepEqual(parseCloudRepo('https://gitee.com/team/mailbox.git', 'gitee'), {
+  assert.deepEqual(parseCloudRepo('https://gitee.com/team/mailbox.git'), {
     provider: 'gitee',
     owner: 'team',
     repo: 'mailbox',
   });
-  assert.deepEqual(parseCloudRepo('team/mailbox', 'gitee'), { provider: 'gitee', owner: 'team', repo: 'mailbox' });
-  assert.deepEqual(parseCloudRepo('https://github.com/team/mailbox', 'github'), {
-    provider: 'github',
-    owner: 'team',
-    repo: 'mailbox',
-  });
-  // 地址与 provider 不一致、或明显非法时返回 null
+  assert.deepEqual(parseCloudRepo('team/mailbox'), { provider: 'gitee', owner: 'team', repo: 'mailbox' });
+  assert.equal(parseCloudRepo('https://github.com/team/mailbox'), null);
   assert.equal(parseCloudRepo('https://github.com/team/mailbox', 'gitee'), null);
-  assert.equal(parseCloudRepo('https://gitee.com/team', 'gitee'), null);
-  assert.equal(parseCloudRepo('', 'gitee'), null);
+  assert.equal(parseCloudRepo('https://gitee.com/team'), null);
+  assert.equal(parseCloudRepo(''), null);
 });
 
-test('邀请包：带云端配置往返；旧邀请包没有 cloud 也能解析', () => {
+test('邀请包：带 Gitee 团队仓库配置往返；旧邀请包没有 cloud 也能解析', () => {
   const cloud = {
     provider: 'gitee' as const,
     owner: 'team',
@@ -57,7 +52,7 @@ test('邀请包：带云端配置往返；旧邀请包没有 cloud 也能解析'
   const plain = parseInvite(buildInvite(project(), 7301));
   assert.equal(plain.cloud, undefined);
 
-  // 旧版邀请包（没有 cloud 字段）照常解析
+  // 0.3.5 及更早的邀请包（没有 cloud 字段）照常解析
   const legacy = `TEAM1:${Buffer.from(
     JSON.stringify({ projectName: '旧项目', projectId: 'p_old', secret: 's', hubUrls: ['http://127.0.0.1:7301'] }),
     'utf8',
@@ -65,16 +60,39 @@ test('邀请包：带云端配置往返；旧邀请包没有 cloud 也能解析'
   assert.equal(parseInvite(legacy).cloud, undefined);
 });
 
-test('邀请包：云端配置不完整时拒绝（避免半套配置把成员带进 Hub 模式）', () => {
-  const bad = `TEAM1:${Buffer.from(
-    JSON.stringify({
-      projectName: '坏包',
-      projectId: 'p_bad',
-      secret: 's',
-      hubUrls: ['http://127.0.0.1:7301'],
-      cloud: { provider: 'gitee', owner: 'team', repo: 'mailbox' },
-    }),
-    'utf8',
-  ).toString('base64url')}`;
-  assert.throws(() => parseInvite(bad), /云端中转配置不完整/);
+test('邀请包：0.3.5 的 gitee 配置可继续读取，GitHub 配置和不完整配置被拒绝', () => {
+  const inviteOf = (cloud: unknown): string =>
+    `TEAM1:${Buffer.from(
+      JSON.stringify({
+        projectName: '测试队',
+        projectId: 'p_bad',
+        secret: 's',
+        hubUrls: ['http://127.0.0.1:7301'],
+        cloud,
+      }),
+      'utf8',
+    ).toString('base64url')}`;
+
+  // 0.3.5 的 Gitee 配置（含可选分支/apiBase）可直接升级读取
+  const old = parseInvite(
+    inviteOf({ provider: 'gitee', owner: 'team', repo: 'mailbox', token: 't', branch: 'master', apiBase: 'http://x' }),
+  );
+  assert.deepEqual(old.cloud, {
+    provider: 'gitee',
+    owner: 'team',
+    repo: 'mailbox',
+    token: 't',
+    branch: 'master',
+    apiBase: 'http://x',
+  });
+
+  // GitHub 不再支持（provider 或仓库都必须是 Gitee）
+  assert.throws(
+    () => parseInvite(inviteOf({ provider: 'github', owner: 'team', repo: 'mailbox', token: 't' })),
+    /团队仓库配置不完整（只支持 Gitee）/,
+  );
+  assert.throws(
+    () => parseInvite(inviteOf({ provider: 'gitee', owner: 'team', repo: 'mailbox' })),
+    /团队仓库配置不完整（只支持 Gitee）/,
+  );
 });

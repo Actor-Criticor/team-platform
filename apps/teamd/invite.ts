@@ -1,8 +1,12 @@
 /**
  * 邀请包编解码。
  *
- * 格式：`TEAM1:<base64url(JSON)>`，内容是项目名 + 项目 ID + 密钥 + 若干 Hub 地址。
+ * 格式：`TEAM1:<base64url(JSON)>`，内容是项目名 + 项目 ID + 密钥 + 若干 Hub 地址
+ * + 团队仓库配置（Gitee）。0.4.0 起新建队伍的邀请包必带团队仓库；
+ * 0.3.5 及更早的旧邀请包没有 cloud 字段，仍可解析（旧项目兼容路径）。
+ *
  * 安全定位：**不防爆破**，只保证"不会误入别的队伍"——成员加入前会先看到项目名确认。
+ * 令牌在邀请包里，等于"能进仓库的凭证"：只发给队友，不要发群里/公开。
  *
  * @module teamd/invite
  */
@@ -41,9 +45,9 @@ export function parseInvite(text: string): InvitePackage {
   }
   if (parsed.cloud !== undefined && parsed.cloud !== null) {
     const cloud = parsed.cloud as Partial<CloudSettings>;
-    const provider = cloud.provider === 'github' ? 'github' : cloud.provider === 'gitee' ? 'gitee' : null;
+    // 0.4.0 起只认 Gitee；旧包里的 GitHub 配置不再支持。
     if (
-      provider === null ||
+      cloud.provider !== 'gitee' ||
       typeof cloud.owner !== 'string' ||
       cloud.owner === '' ||
       typeof cloud.repo !== 'string' ||
@@ -51,10 +55,10 @@ export function parseInvite(text: string): InvitePackage {
       typeof cloud.token !== 'string' ||
       cloud.token === ''
     ) {
-      throw new Error('邀请包里的云端中转配置不完整');
+      throw new Error('邀请包里的团队仓库配置不完整（只支持 Gitee）');
     }
     parsed.cloud = {
-      provider,
+      provider: 'gitee',
       owner: cloud.owner,
       repo: cloud.repo,
       token: cloud.token,

@@ -9,9 +9,12 @@
 
 export class ValidationError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  /** HTTP 层默认回 400；少数"已锁定/冲突"类错误可指定 409 等状态码。 */
+  httpStatus: number;
+  constructor(code: string, message: string, httpStatus = 400) {
     super(message);
     this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 

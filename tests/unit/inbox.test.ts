@@ -39,6 +39,7 @@ function setup(): Ctx {
   for (const [memberId, displayName, role] of [
     ['m_leader01', '张宸', 'leader'],
     ['m_abcd1234', '李同学', 'member'],
+    ['m_other001', '王同学', 'member'],
   ] as const) {
     store.putMember({
       projectId: project.projectId,
@@ -139,6 +140,22 @@ test('收件箱按 8.2 模板输出离开时长与计数', () => {
   assert.match(inbox.text, /你离开期间（3 小时/);
   assert.match(inbox.text, /消息 0 条 · 任务 0 个 · 审批请求 0 个 · 冲突 0 处/);
   assert.match(inbox.text, /需要你决定：审批 0 \/ 冲突 0/);
+});
+
+test('收件箱：队长不是默认审批人；不选审批人直接合入，选了谁只有谁看到', () => {
+  const ctx = setup();
+
+  // 不选审批人、路径也不在审批目录 → 直接合入
+  writeFileAtomic(path.join(ctx.dir, 'work', 'code/auto.py'), 'a=1\n');
+  const auto = ctx.service.submit({ message: '直接合入', paths: ['code/auto.py'] });
+  assert.equal(auto.status, 'accepted');
+
+  // 只选王同学当审批人 → 只有王同学看到；队长收件箱里没有审批
+  writeFileAtomic(path.join(ctx.dir, 'work', 'code/review.py'), 'b=2\n');
+  const pending = ctx.service.submit({ message: '待审', paths: ['code/review.py'], reviewers: ['m_other001'] });
+  assert.equal(pending.status, 'pending');
+  assert.equal(ctx.service.inbox('m_leader01', Date.now()).counts.approvals, 0, '队长不是默认审批人');
+  assert.equal(ctx.service.inbox('m_other001', Date.now()).counts.approvals, 1);
 });
 
 test('收件箱：冲突按负责人或队长归属', () => {

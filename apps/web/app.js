@@ -84,20 +84,27 @@ function askModal(spec) {
     const modal = $('modal');
     const body = $('modal-body');
     $('modal-title').textContent = spec.title;
-    body.innerHTML = (spec.fields ?? [])
-      .map((field) => {
-        if (field.type === 'select') {
-          const options = (field.options ?? [])
-            .map(
-              (option) =>
-                `<option value="${escapeHtml(option.value)}"${option.value === field.value ? ' selected' : ''}>${escapeHtml(option.label)}</option>`,
-            )
-            .join('');
-          return `<label class="field">${escapeHtml(field.label)}<select data-field="${escapeHtml(field.id)}">${options}</select></label>`;
-        }
-        return `<label class="field">${escapeHtml(field.label)}<input data-field="${escapeHtml(field.id)}" placeholder="${escapeHtml(field.placeholder ?? '')}" value="${escapeHtml(field.value ?? '')}" /></label>`;
-      })
-      .join('');
+    const note = spec.note ? `<div class="diff-note">${spec.note}</div>` : '';
+    body.innerHTML =
+      note +
+      (spec.fields ?? [])
+        .map((field) => {
+          if (field.type === 'select') {
+            const options = (field.options ?? [])
+              .map(
+                (option) =>
+                  `<option value="${escapeHtml(option.value)}"${option.value === field.value ? ' selected' : ''}>${escapeHtml(option.label)}</option>`,
+              )
+              .join('');
+            return `<label class="field">${escapeHtml(field.label)}<select data-field="${escapeHtml(field.id)}">${options}</select></label>`;
+          }
+          if (field.type === 'textarea') {
+            return `<label class="field">${escapeHtml(field.label)}<textarea data-field="${escapeHtml(field.id)}" rows="${Number(field.rows) || 3}" placeholder="${escapeHtml(field.placeholder ?? '')}">${escapeHtml(field.value ?? '')}</textarea></label>`;
+          }
+          const type = field.type === 'password' ? 'password' : 'text';
+          return `<label class="field">${escapeHtml(field.label)}<input type="${type}" data-field="${escapeHtml(field.id)}" placeholder="${escapeHtml(field.placeholder ?? '')}" value="${escapeHtml(field.value ?? '')}" autocomplete="off" /></label>`;
+        })
+        .join('');
     $('modal-confirm').textContent = spec.confirmLabel ?? '确定';
     modal.classList.remove('hidden');
 
@@ -995,86 +1002,160 @@ async function showRepo() {
   ];
   const html = `<div class="repo-info">${lines
     .map((line) => `<div class="repo-line">${escapeHtml(line)}</div>`)
-    .join('')}</div><div class="diff-note">仓库文件夹由平台在首次启用/加入项目时自动创建，名称按邀请包编码生成，所有队友一致；只同步这个文件夹里的文件。</div>`;
+    .join('')}</div><div class="diff-note">仓库文件夹由平台在建队/加入时自动创建，名称按邀请包编码生成，所有队友一致；只同步这个文件夹里的文件。</div>`;
   await showInfoModal('仓库位置（只读）', html, '知道了');
 }
 
-/* ------------------------------ 云端中转 ------------------------------ */
+/* ------------------------------ 团队仓库 / 邀请 ------------------------------ */
 
-/** 云端中转：队长配置 Gitee 私有仓库 + 团队令牌；队友靠邀请包零配置加入。 */
-async function showCloud() {
+/**
+ * 复制文本：优先剪贴板 API，失败退回 execCommand。
+ * 传了 source（页面上已有的只读文本框）时，退回方案直接全选它：
+ * 即使复制仍失败，文本也已被选中，用户按 Ctrl+C 即可。
+ */
+async function copyText(text, source = null) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 剪贴板 API 不可用或被拒（如 iframe 权限、非用户手势），退回下面的方法
+  }
+  try {
+    let area = source;
+    if (area === null) {
+      area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+    }
+    area.focus();
+    area.select();
+    const ok = document.execCommand('copy');
+    if (source === null) area.remove();
+    else area.setSelectionRange(0, area.value.length);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 邀请包弹层：显示团队仓库 + 邀请包 + 复制按钮。 */
+function inviteModalHtml(invite, extraLines = []) {
+  const lines = extraLines
+    .map((line) => `<div class="repo-line">${escapeHtml(line)}</div>`)
+    .join('');
+  return `<div class="repo-info">${lines}</div>
+    <label class="field">邀请包<textarea id="invite-out" rows="5" readonly>${escapeHtml(invite)}</textarea></label>
+    <div class="row"><button class="btn tiny" data-copy-invite>复制邀请包</button><span class="muted">发给队友，粘贴到「加入队伍」即可</span></div>
+    <div class="diff-note">邀请包里含团队仓库令牌，只发给队友，不要发到群里或公开。</div>`;
+}
+
+/** 查看团队仓库（只读）；旧项目未绑定时提供一次性绑定/导入新邀请包。 */
+async function showTeamRepo() {
   let info;
   try {
     info = await api('GET', '/api/project/cloud');
   } catch (error) {
-    return toast(`读取云端配置失败：${error.message}`, true);
+    return toast(`读取团队仓库失败：${error.message}`, true);
   }
-  const status = info.sync ?? {};
-  const syncText =
-    info.mode === 'cloud'
-      ? status.connection === 'connected'
-        ? '云端已连接'
-        : `云端连接失败${status.lastError ? '：' + String(status.lastError).slice(0, 60) : ''}`
-      : '本地 Hub 模式';
   const cloud = info.cloud ?? null;
-  if (!info.canEdit) {
+  const status = info.sync ?? {};
+  if (cloud !== null) {
+    const connected = status.connection === 'connected';
+    const stateText = connected
+      ? '已连接'
+      : status.lastError
+        ? `连接失败（${String(status.lastError).slice(0, 80)}）`
+        : '连接中…';
     const lines = [
-      `当前模式：${info.mode === 'cloud' ? '云端中转（Gitee 私有仓库）' : '本地 Hub'}`,
-      ...(cloud === null ? [] : [`云端仓库：${cloud.webUrl}`, `分支：${cloud.branch ?? '默认分支'}`]),
-      `同步状态：${syncText}`,
+      `团队仓库：${cloud.webUrl}`,
+      `分支：${cloud.branch ?? '默认分支'}`,
+      `连接状态：${stateText}`,
+      `待上传事件：${status.outbox ?? 0} 个`,
     ];
     const html = `<div class="repo-info">${lines
       .map((line) => `<div class="repo-line">${escapeHtml(line)}</div>`)
-      .join('')}</div><div class="diff-note">云端中转由队长配置；你的云端配置来自邀请包，不需要自己注册 Gitee。</div>`;
-    await showInfoModal('云端中转', html, '知道了');
+      .join('')}</div><div class="diff-note">团队仓库在建队时已经固定：地址、分支、令牌都不能更换，也不能停用。需要换仓库 = 重新发起队伍。</div>`;
+    await showInfoModal('团队仓库（只读）', html, '知道了');
     return;
   }
+  // 未绑定只可能是 0.4.0 之前创建的旧项目
   const values = await askModal({
-    title: `云端中转 · ${syncText}`,
+    title: '团队仓库（旧项目一次性绑定）',
+    note: '这是 0.4.0 之前创建的旧项目，还没有团队仓库。绑定后立即锁定，不能再换；成员请粘贴新邀请包迁移。建议由发起人操作后重新发邀请包。',
     fields: [
       {
-        id: 'enabled',
+        id: 'action',
         type: 'select',
-        label: '模式',
+        label: '操作',
         options: [
-          { value: 'on', label: '启用云端中转（Gitee 私有仓库）' },
-          { value: 'off', label: '停用（回到本地 Hub）' },
+          { value: 'bind', label: '绑定团队仓库（一次有效，绑定后锁定）' },
+          { value: 'import', label: '导入新邀请包（队友已经绑定）' },
         ],
-        value: info.mode === 'cloud' ? 'on' : 'off',
+        value: 'bind',
       },
-      {
-        id: 'repo',
-        label: '仓库地址',
-        placeholder: 'https://gitee.com/你的用户名/仓库名',
-        value: cloud?.webUrl ?? '',
-      },
-      {
-        id: 'token',
-        label: cloud?.hasToken ? '私人令牌（已保存，留空不变）' : '私人令牌（projects 权限）',
-        placeholder: cloud?.hasToken ? '已保存，留空不变' : '粘贴 Gitee 私人令牌',
-        value: '',
-      },
+      { id: 'repo', label: 'Gitee 仓库地址（绑定用）', placeholder: 'https://gitee.com/你的用户名/仓库名' },
+      { id: 'token', type: 'password', label: 'Gitee 私人令牌（绑定用，勾选 projects）', placeholder: '粘贴令牌' },
+      { id: 'invite', type: 'textarea', label: '新邀请包（导入用）', placeholder: 'TEAM1:...' },
     ],
-    confirmLabel: '保存',
+    confirmLabel: '执行',
   });
   if (values === null) return;
   try {
-    if (values.enabled === 'off') {
-      await api('POST', '/api/project/cloud', { enabled: false });
-      toast('已停用云端中转，回到本地 Hub 模式');
-      await refresh();
-      await loadRepo();
-      return;
+    if (values.action === 'import') {
+      const invite = values.invite.trim();
+      if (invite === '') return toast('请粘贴新邀请包', true);
+      await api('POST', '/api/join', { invite });
+      toast('已导入团队仓库配置');
+    } else {
+      const repo = values.repo.trim();
+      const token = values.token.trim();
+      if (repo === '') return toast('请填写 Gitee 仓库地址', true);
+      if (token === '') return toast('请填写 Gitee 私人令牌', true);
+      await api('POST', '/api/project/cloud', { repo, token });
+      toast('团队仓库已绑定并锁定');
     }
-    const repo = values.repo.trim();
-    if (repo === '') return toast('请填写仓库地址', true);
-    await api('POST', '/api/project/cloud', { enabled: true, repo, token: values.token.trim() });
     await refresh();
     await loadRepo();
-    const html = `<div class="repo-info"><div class="repo-line">云端中转已启用：${escapeHtml(repo)}</div><div class="repo-line">成员只要粘贴新的邀请包，就会自动走云端，不用注册 Gitee。</div></div><div class="diff-note">请到 DSH 侧边栏「邀请队友」重新复制邀请包。旧邀请包不含云端配置，外面那两位需要新的邀请包。</div>`;
-    await showInfoModal('云端中转已启用', html, '知道了');
+    const after = await api('GET', '/api/project/cloud');
+    if (after.bound === true) {
+      const lines = [
+        `团队仓库：${after.cloud.webUrl}`,
+        `分支：${after.cloud.branch ?? '默认分支'}`,
+        '请点顶栏「邀请」重新复制邀请包发给队友：旧邀请包不含团队仓库。',
+      ];
+      const html = `<div class="repo-info">${lines
+        .map((line) => `<div class="repo-line">${escapeHtml(line)}</div>`)
+        .join('')}</div><div class="diff-note">绑定后不能再更换仓库。</div>`;
+      await showInfoModal('团队仓库已绑定', html, '知道了');
+    }
   } catch (error) {
-    toast(`云端中转设置失败：${error.message}`, true);
+    toast(`操作失败：${error.message}`, true);
+  }
+}
+
+/** 复制邀请包（任何成员都可以）。 */
+async function showInvite() {
+  if (state.projectId === null) return toast('还没有加入项目', true);
+  try {
+    const result = await api('POST', `/api/projects/${state.projectId}/invite`, {});
+    let cloud = null;
+    try {
+      cloud = (await api('GET', '/api/project/cloud')).cloud ?? null;
+    } catch {
+      cloud = null;
+    }
+    const lines = [
+      `项目：${state.center?.top?.projectName ?? ''}`,
+      cloud === null ? '团队仓库：未绑定（旧项目）' : `团队仓库：${cloud.webUrl}`,
+      ...(cloud === null ? [] : [`分支：${cloud.branch ?? '默认分支'}`]),
+    ];
+    await showInfoModal('邀请队友', inviteModalHtml(result.invite, lines), '关闭');
+  } catch (error) {
+    toast(`生成邀请包失败：${error.message}`, true);
   }
 }
 
@@ -1083,17 +1164,40 @@ async function showCloud() {
 async function createProject() {
   const name = $('new-project-name').value.trim();
   if (name === '') return toast('项目名不能为空', true);
+  const repo = $('new-cloud-repo').value.trim();
+  const token = $('new-cloud-token').value.trim();
+  if (repo === '') return toast('请填写 Gitee 团队仓库地址', true);
+  if (token === '') return toast('请填写 Gitee 私人令牌（勾选 projects）', true);
+  const button = $('btn-create');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = '创建中…';
   try {
     const result = await api('POST', '/api/projects', {
       name,
       displayName: $('new-display-name').value.trim() || undefined,
+      cloud: { repo, token },
     });
-    $('invite-text').value = result.invite;
-    toast('项目已创建，邀请包已生成');
+    toast('队伍已创建，邀请包已生成');
     await refresh();
     await loadRepo();
+    let cloud = null;
+    try {
+      cloud = (await api('GET', '/api/project/cloud')).cloud ?? null;
+    } catch {
+      cloud = null;
+    }
+    const lines = [
+      `项目：${name}`,
+      ...(cloud === null ? [] : [`团队仓库：${cloud.webUrl}`, `分支：${cloud.branch ?? '默认分支'}`]),
+      '仓库已固定，不能再更换；把邀请包发给队友即可。',
+    ];
+    await showInfoModal('队伍已创建', inviteModalHtml(result.invite, lines), '关闭');
   } catch (error) {
     toast(`创建失败：${error.message}`, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = '创建队伍并生成邀请包';
   }
 }
 
@@ -1101,9 +1205,12 @@ async function previewInvite() {
   const invite = $('invite-text').value.trim();
   if (invite === '') return toast('请先粘贴邀请包', true);
   try {
+    // 只预览，不写入任何状态；确认加入走 joinProject
     const result = await api('POST', '/api/join', { invite, preview: true });
-    const mode = result.cloud ? `云端中转（${result.cloud.provider === 'github' ? 'GitHub' : 'Gitee'}: ${result.cloud.owner}/${result.cloud.repo}）` : '本地 Hub';
-    $('invite-preview').textContent = `即将加入「${result.projectName}」 · ${mode}，确认无误请点「确认加入」`;
+    const repo = result.cloud
+      ? `团队仓库：gitee.com/${result.cloud.owner}/${result.cloud.repo}`
+      : '旧项目（尚未绑定团队仓库）';
+    $('invite-preview').textContent = `即将加入「${result.projectName}」 · ${repo}，确认无误请点「确认加入」`;
   } catch (error) {
     toast(`邀请包无效：${error.message}`, true);
   }
@@ -1143,6 +1250,24 @@ async function pullRepo() {
 document.addEventListener('click', (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+
+  // 邀请包文本框：点一下全选（复制失败时也方便 Ctrl+C）
+  if (target.id === 'invite-out') {
+    target.select();
+    return;
+  }
+
+  // 邀请包弹层：复制到剪贴板
+  const copyInviteButton = target.closest('[data-copy-invite]');
+  if (copyInviteButton !== null) {
+    void (async () => {
+      const area = document.getElementById('invite-out');
+      if (area === null) return;
+      const ok = await copyText(area.value, area);
+      toast(ok ? '邀请包已复制' : '复制失败，请手动全选复制', !ok);
+    })();
+    return;
+  }
 
   // 冲突弹层：接收两份文件到本地
   const materializeId = target.dataset.materialize;
@@ -1248,7 +1373,8 @@ $('commit-message').addEventListener('input', saveDraft);
 $('btn-refresh').addEventListener('click', () => void refresh());
 $('btn-pull').addEventListener('click', () => void pullRepo());
 $('btn-repo').addEventListener('click', () => void showRepo());
-$('btn-cloud').addEventListener('click', () => void showCloud());
+$('btn-team-repo').addEventListener('click', () => void showTeamRepo());
+$('btn-invite').addEventListener('click', () => void showInvite());
 $('btn-compute-toggle').addEventListener('click', () => void toggleCompute());
 
 // 终止出借租约：明确提示请确认该进程可接续或重新开始

@@ -28,6 +28,7 @@ import {
   ledgerAppend,
   listChangesView,
   notifyConflictResolution,
+  publicCloud,
   publicConflict,
   publicProject,
   publicSubmission,
@@ -86,7 +87,7 @@ export function createHttpServer(deps: HttpDeps): http.Server {
         return;
       }
       if (error instanceof SubmitError || error instanceof ValidationError) {
-        sendJson(res, 400, { ok: false, code: error.code, error: message });
+        sendJson(res, error.httpStatus ?? 400, { ok: false, code: error.code, error: message });
         return;
       }
       sendJson(res, 500, { ok: false, error: message });
@@ -188,6 +189,7 @@ export function createHttpServer(deps: HttpDeps): http.Server {
         name,
         displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
         deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
+        ...(body.cloud === undefined ? {} : { cloud: body.cloud }),
       });
       sendJson(res, 200, { ok: true, project: publicProject(result.project), invite: result.invite });
       return;
@@ -201,6 +203,7 @@ export function createHttpServer(deps: HttpDeps): http.Server {
         invite,
         displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
         deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
+        ...(body.preview === true ? { preview: true } : {}),
       });
       sendJson(res, 200, { ok: true, ...result });
       return;
@@ -532,51 +535,41 @@ export function createHttpServer(deps: HttpDeps): http.Server {
     /* --------------------------- 仓库位置 --------------------------- */
 
     if (pathname === '/api/project/cloud') {
-    const state = deps.state();
-    if (state.projectId === null) throw new SubmitError('NO_PROJECT', '本机尚未加入项目');
-    if (method === 'GET') {
-      const project = deps.store.getProject(state.projectId);
-      if (project === null) throw new SubmitError('NO_PROJECT', '项目不存在');
-      const cloud = project.cloud;
-      const status = state.sync === null ? null : state.sync.status();
-      sendJson(res, 200, {
-        ok: true,
-        mode: cloud === undefined ? 'hub' : 'cloud',
-        canEdit: project.leaderId === deps.config.memberId,
-        cloud:
-          cloud === undefined
-            ? null
-            : {
-                provider: cloud.provider,
-                owner: cloud.owner,
-                repo: cloud.repo,
-                ...(cloud.branch ? { branch: cloud.branch } : {}),
-                webUrl: `https://${cloud.provider === 'gitee' ? 'gitee.com' : 'github.com'}/${cloud.owner}/${cloud.repo}`,
-                hasToken: cloud.token !== '',
-              },
-        sync:
-          status === null
-            ? null
-            : {
-                connection: status.connection,
-                lastError: status.lastError ?? null,
-                cloud: status.cloud ?? null,
-                hubUrl: status.hubUrl ?? null,
-                outbox: status.outbox,
-                cursor: status.cursor,
-              },
-      });
+      const state = deps.state();
+      if (state.projectId === null) throw new SubmitError('NO_PROJECT', '本机尚未加入项目');
+      if (method === 'GET') {
+        const project = deps.store.getProject(state.projectId);
+        if (project === null) throw new SubmitError('NO_PROJECT', '项目不存在');
+        const cloud = project.cloud;
+        const status = state.sync === null ? null : state.sync.status();
+        sendJson(res, 200, {
+          ok: true,
+          bound: cloud !== undefined,
+          // 0.4.0 起新队伍建队即绑定、之后不可改；未绑定只可能是旧项目（可一次性绑定/导入邀请包）
+          locked: cloud !== undefined,
+          cloud: cloud === undefined ? null : publicCloud(cloud),
+          sync:
+            status === null
+              ? null
+              : {
+                  connection: status.connection,
+                  lastError: status.lastError ?? null,
+                  outbox: status.outbox,
+                  cursor: status.cursor,
+                  cloud: status.cloud ?? null,
+                },
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJson(req);
+        const result = await deps.setCloud(body);
+        sendJson(res, 200, result);
+        return;
+      }
+      sendJson(res, 405, { ok: false, error: '只接受 GET / POST' });
       return;
     }
-    if (method === 'POST') {
-      const body = await readJson(req);
-      const result = await deps.setCloud(body);
-      sendJson(res, 200, result);
-      return;
-    }
-    sendJson(res, 405, { ok: false, error: '只接受 GET / POST' });
-    return;
-  }
 
   if (method === 'GET' && pathname === '/api/repo') {
       sendJson(res, 200, { ok: true, repo: deps.repo() });

@@ -28,6 +28,7 @@ import {
   requireStringArray,
 } from './validate.ts';
 import type {
+  CloudSettings,
   Conflict,
   ConflictResolution,
   PresenceState,
@@ -64,6 +65,18 @@ export function publicProject(project: Project): Record<string, unknown> {
     createdAt: project.createdAt,
     hubUrls: project.hubUrls,
     settings: project.settings,
+  };
+}
+
+/** 团队仓库的只读描述（不返回令牌）。 */
+export function publicCloud(cloud: CloudSettings): Record<string, unknown> {
+  return {
+    provider: cloud.provider,
+    owner: cloud.owner,
+    repo: cloud.repo,
+    ...(cloud.branch ? { branch: cloud.branch } : {}),
+    webUrl: `https://gitee.com/${cloud.owner}/${cloud.repo}`,
+    hasToken: cloud.token !== '',
   };
 }
 
