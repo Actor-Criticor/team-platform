@@ -60,6 +60,20 @@ export type ProjectSettings = {
   previewEnabled: boolean;
 };
 
+/** 云端中转（v0.3.5）：Gitee / GitHub 私有仓库当追加式信箱，不依赖任何一台成员机常开。 */
+export type CloudProvider = 'gitee' | 'github';
+
+export type CloudSettings = {
+  provider: CloudProvider;
+  owner: string;
+  repo: string;
+  /** 团队令牌；存本机 project.json 与邀请包，不写日志、不进代码。 */
+  token: string;
+  branch?: string;
+  /** 仅测试/自建服务用：覆盖 API 根地址（默认 gitee.com/api/v5 或 api.github.com）。 */
+  apiBase?: string;
+};
+
 export type Project = {
   projectId: string;
   name: string;
@@ -68,6 +82,8 @@ export type Project = {
   inviteSecret: string;
   hubUrls: string[];
   settings: ProjectSettings;
+  /** 有值 = 云端中转模式；没有 = 本地 Hub 模式。 */
+  cloud?: CloudSettings;
 };
 
 export type MemberRole = 'leader' | 'member';
@@ -248,4 +264,6 @@ export type InvitePackage = {
   projectId: string;
   secret: string;
   hubUrls: string[];
+  /** 云端中转配置（含团队令牌）；没有则走本地 Hub。 */
+  cloud?: CloudSettings;
 };

@@ -125,7 +125,7 @@ export function buildStatus(deps: HttpDeps): Record<string, unknown> {
   const members = projectId === null ? [] : deps.store.listMembers(projectId);
   const presence = projectId === null ? [] : deps.store.listPresence(projectId);
   const now = Date.now();
-  const online = presence.filter((row) => now - row.lastSeen <= 15_000).length;
+  const online = presence.filter((row) => now - row.lastSeen <= 60_000).length;
   const inbox = state.submit === null ? emptyInbox() : state.submit.inbox(deps.config.memberId);
   const pending = projectId === null ? [] : deps.store.listSubmissions(projectId, 'pending');
   const conflicts = projectId === null ? [] : deps.store.listConflicts(projectId, 'open');

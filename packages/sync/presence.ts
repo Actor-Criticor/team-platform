@@ -7,7 +7,8 @@ import type { ConnectionState, PresenceRow, PresenceState } from '../protocol/ty
 
 export const PRESENCE = { AWAY: 'away', PRESENT: 'present', BUSY: 'busy' } as const;
 
-export const HEARTBEAT_TIMEOUT_MS = 15_000;
+/** 在线判定窗口：Hub 模式 10s 心跳、云端模式 20s 心跳；统一放宽到 60s 以兼容两者。 */
+export const HEARTBEAT_TIMEOUT_MS = 60_000;
 
 export function isValidPresence(value: unknown): value is PresenceState {
   return value === 'away' || value === 'present' || value === 'busy';

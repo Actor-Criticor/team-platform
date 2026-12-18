@@ -7,7 +7,7 @@
  * @module teamd/invite
  */
 import { bootstrapUrls } from '../../packages/platform/net.ts';
-import type { InvitePackage, Project } from '../../packages/protocol/types.ts';
+import type { CloudSettings, InvitePackage, Project } from '../../packages/protocol/types.ts';
 
 const PREFIX = 'TEAM1:';
 
@@ -22,6 +22,7 @@ export function buildInvite(project: Project, port: number): string {
     projectId: project.projectId,
     secret: project.inviteSecret,
     hubUrls: bootstrapUrls(port, project.hubUrls),
+    ...(project.cloud === undefined ? {} : { cloud: project.cloud }),
   };
   return `${PREFIX}${Buffer.from(JSON.stringify(invite), 'utf8').toString('base64url')}`;
 }
@@ -37,6 +38,31 @@ export function parseInvite(text: string): InvitePackage {
   const parsed = JSON.parse(json) as InvitePackage;
   if (!parsed.projectId || !parsed.projectName || !Array.isArray(parsed.hubUrls)) {
     throw new Error('邀请包内容不完整');
+  }
+  if (parsed.cloud !== undefined && parsed.cloud !== null) {
+    const cloud = parsed.cloud as Partial<CloudSettings>;
+    const provider = cloud.provider === 'github' ? 'github' : cloud.provider === 'gitee' ? 'gitee' : null;
+    if (
+      provider === null ||
+      typeof cloud.owner !== 'string' ||
+      cloud.owner === '' ||
+      typeof cloud.repo !== 'string' ||
+      cloud.repo === '' ||
+      typeof cloud.token !== 'string' ||
+      cloud.token === ''
+    ) {
+      throw new Error('邀请包里的云端中转配置不完整');
+    }
+    parsed.cloud = {
+      provider,
+      owner: cloud.owner,
+      repo: cloud.repo,
+      token: cloud.token,
+      ...(typeof cloud.branch === 'string' && cloud.branch !== '' ? { branch: cloud.branch } : {}),
+      ...(typeof cloud.apiBase === 'string' && cloud.apiBase !== '' ? { apiBase: cloud.apiBase } : {}),
+    };
+  } else {
+    delete parsed.cloud;
   }
   return parsed;
 }

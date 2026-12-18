@@ -7,7 +7,8 @@ import { SubmitError } from '../../packages/core/submit.ts';
 import { autoCaptureFromMessage, type Ledger } from '../../packages/core/ledger.ts';
 import type { SubmitService } from '../../packages/core/submit.ts';
 import type { WorkstateTracker } from '../../packages/core/workstate.ts';
-import type { SyncClient } from '../../packages/sync/client.ts';
+import type { SyncEngine } from '../../packages/sync/engine.ts';
+import { ValidationError } from './validate.ts';
 
 import { EV, isComputeEventType } from '../../packages/protocol/events.ts';
 import { streamStatic } from './static.ts';
@@ -84,7 +85,7 @@ export function createHttpServer(deps: HttpDeps): http.Server {
         res.end();
         return;
       }
-      if (error instanceof SubmitError) {
+      if (error instanceof SubmitError || error instanceof ValidationError) {
         sendJson(res, 400, { ok: false, code: error.code, error: message });
         return;
       }
@@ -330,7 +331,7 @@ export function createHttpServer(deps: HttpDeps): http.Server {
               joinedAt: member.joinedAt,
               deviceName: member.deviceName,
               presence: row?.state ?? 'present',
-              connection: row === undefined || now - row.lastSeen > 15_000 ? 'disconnected' : row.connection,
+              connection: row === undefined || now - row.lastSeen > 60_000 ? 'disconnected' : row.connection,
               lastSeen: row?.lastSeen ?? null,
             };
           }),
@@ -530,7 +531,54 @@ export function createHttpServer(deps: HttpDeps): http.Server {
 
     /* --------------------------- 仓库位置 --------------------------- */
 
-    if (method === 'GET' && pathname === '/api/repo') {
+    if (pathname === '/api/project/cloud') {
+    const state = deps.state();
+    if (state.projectId === null) throw new SubmitError('NO_PROJECT', '本机尚未加入项目');
+    if (method === 'GET') {
+      const project = deps.store.getProject(state.projectId);
+      if (project === null) throw new SubmitError('NO_PROJECT', '项目不存在');
+      const cloud = project.cloud;
+      const status = state.sync === null ? null : state.sync.status();
+      sendJson(res, 200, {
+        ok: true,
+        mode: cloud === undefined ? 'hub' : 'cloud',
+        canEdit: project.leaderId === deps.config.memberId,
+        cloud:
+          cloud === undefined
+            ? null
+            : {
+                provider: cloud.provider,
+                owner: cloud.owner,
+                repo: cloud.repo,
+                ...(cloud.branch ? { branch: cloud.branch } : {}),
+                webUrl: `https://${cloud.provider === 'gitee' ? 'gitee.com' : 'github.com'}/${cloud.owner}/${cloud.repo}`,
+                hasToken: cloud.token !== '',
+              },
+        sync:
+          status === null
+            ? null
+            : {
+                connection: status.connection,
+                lastError: status.lastError ?? null,
+                cloud: status.cloud ?? null,
+                hubUrl: status.hubUrl ?? null,
+                outbox: status.outbox,
+                cursor: status.cursor,
+              },
+      });
+      return;
+    }
+    if (method === 'POST') {
+      const body = await readJson(req);
+      const result = await deps.setCloud(body);
+      sendJson(res, 200, result);
+      return;
+    }
+    sendJson(res, 405, { ok: false, error: '只接受 GET / POST' });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/repo') {
       sendJson(res, 200, { ok: true, repo: deps.repo() });
       return;
     }

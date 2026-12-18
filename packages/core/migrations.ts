@@ -4,7 +4,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const DDL_V1 = `
 CREATE TABLE IF NOT EXISTS identity (
@@ -185,6 +185,8 @@ export function migrate(db: DatabaseSync): { from: number; to: number } {
   db.exec('BEGIN');
   try {
     if (from < 1) db.exec(DDL_V1);
+    // v2：云端中转配置（令牌等敏感字段不进业务事件，只存本机 project 表）
+    if (from < 2) db.exec('ALTER TABLE projects ADD COLUMN cloud TEXT');
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (error) {

@@ -999,6 +999,85 @@ async function showRepo() {
   await showInfoModal('仓库位置（只读）', html, '知道了');
 }
 
+/* ------------------------------ 云端中转 ------------------------------ */
+
+/** 云端中转：队长配置 Gitee 私有仓库 + 团队令牌；队友靠邀请包零配置加入。 */
+async function showCloud() {
+  let info;
+  try {
+    info = await api('GET', '/api/project/cloud');
+  } catch (error) {
+    return toast(`读取云端配置失败：${error.message}`, true);
+  }
+  const status = info.sync ?? {};
+  const syncText =
+    info.mode === 'cloud'
+      ? status.connection === 'connected'
+        ? '云端已连接'
+        : `云端连接失败${status.lastError ? '：' + String(status.lastError).slice(0, 60) : ''}`
+      : '本地 Hub 模式';
+  const cloud = info.cloud ?? null;
+  if (!info.canEdit) {
+    const lines = [
+      `当前模式：${info.mode === 'cloud' ? '云端中转（Gitee 私有仓库）' : '本地 Hub'}`,
+      ...(cloud === null ? [] : [`云端仓库：${cloud.webUrl}`, `分支：${cloud.branch ?? '默认分支'}`]),
+      `同步状态：${syncText}`,
+    ];
+    const html = `<div class="repo-info">${lines
+      .map((line) => `<div class="repo-line">${escapeHtml(line)}</div>`)
+      .join('')}</div><div class="diff-note">云端中转由队长配置；你的云端配置来自邀请包，不需要自己注册 Gitee。</div>`;
+    await showInfoModal('云端中转', html, '知道了');
+    return;
+  }
+  const values = await askModal({
+    title: `云端中转 · ${syncText}`,
+    fields: [
+      {
+        id: 'enabled',
+        type: 'select',
+        label: '模式',
+        options: [
+          { value: 'on', label: '启用云端中转（Gitee 私有仓库）' },
+          { value: 'off', label: '停用（回到本地 Hub）' },
+        ],
+        value: info.mode === 'cloud' ? 'on' : 'off',
+      },
+      {
+        id: 'repo',
+        label: '仓库地址',
+        placeholder: 'https://gitee.com/你的用户名/仓库名',
+        value: cloud?.webUrl ?? '',
+      },
+      {
+        id: 'token',
+        label: cloud?.hasToken ? '私人令牌（已保存，留空不变）' : '私人令牌（projects 权限）',
+        placeholder: cloud?.hasToken ? '已保存，留空不变' : '粘贴 Gitee 私人令牌',
+        value: '',
+      },
+    ],
+    confirmLabel: '保存',
+  });
+  if (values === null) return;
+  try {
+    if (values.enabled === 'off') {
+      await api('POST', '/api/project/cloud', { enabled: false });
+      toast('已停用云端中转，回到本地 Hub 模式');
+      await refresh();
+      await loadRepo();
+      return;
+    }
+    const repo = values.repo.trim();
+    if (repo === '') return toast('请填写仓库地址', true);
+    await api('POST', '/api/project/cloud', { enabled: true, repo, token: values.token.trim() });
+    await refresh();
+    await loadRepo();
+    const html = `<div class="repo-info"><div class="repo-line">云端中转已启用：${escapeHtml(repo)}</div><div class="repo-line">成员只要粘贴新的邀请包，就会自动走云端，不用注册 Gitee。</div></div><div class="diff-note">请到 DSH 侧边栏「邀请队友」重新复制邀请包。旧邀请包不含云端配置，外面那两位需要新的邀请包。</div>`;
+    await showInfoModal('云端中转已启用', html, '知道了');
+  } catch (error) {
+    toast(`云端中转设置失败：${error.message}`, true);
+  }
+}
+
 /* ------------------------------ 建项目 / 加入 ------------------------------ */
 
 async function createProject() {
@@ -1023,7 +1102,8 @@ async function previewInvite() {
   if (invite === '') return toast('请先粘贴邀请包', true);
   try {
     const result = await api('POST', '/api/join', { invite, preview: true });
-    $('invite-preview').textContent = `即将加入「${result.projectName}」，确认无误请点「确认加入」`;
+    const mode = result.cloud ? `云端中转（${result.cloud.provider === 'github' ? 'GitHub' : 'Gitee'}: ${result.cloud.owner}/${result.cloud.repo}）` : '本地 Hub';
+    $('invite-preview').textContent = `即将加入「${result.projectName}」 · ${mode}，确认无误请点「确认加入」`;
   } catch (error) {
     toast(`邀请包无效：${error.message}`, true);
   }
@@ -1168,6 +1248,7 @@ $('commit-message').addEventListener('input', saveDraft);
 $('btn-refresh').addEventListener('click', () => void refresh());
 $('btn-pull').addEventListener('click', () => void pullRepo());
 $('btn-repo').addEventListener('click', () => void showRepo());
+$('btn-cloud').addEventListener('click', () => void showCloud());
 $('btn-compute-toggle').addEventListener('click', () => void toggleCompute());
 
 // 终止出借租约：明确提示请确认该进程可接续或重新开始

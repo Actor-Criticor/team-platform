@@ -25,6 +25,9 @@ import { Ledger } from '../../packages/core/ledger.ts';
 import { configureLog, createLogger } from '../../packages/core/log.ts';
 import { EventLog } from '../../packages/sync/eventlog.ts';
 import { SyncClient } from '../../packages/sync/client.ts';
+import { CloudSyncClient } from '../../packages/sync/cloud.ts';
+import { CloudRepo, parseCloudRepo } from '../../packages/sync/cloud-repo.ts';
+import type { SyncEngine } from '../../packages/sync/engine.ts';
 import { EV, isSoftEventType } from '../../packages/protocol/events.ts';
 import { bootstrapUrls, lanUrls } from '../../packages/platform/net.ts';
 import { exists, mkdirp, renameFile, writeFileAtomic } from '../../packages/platform/file.ts';
@@ -57,6 +60,7 @@ import { createHttpServer, type ComputeSurface, type HttpDeps } from './http.ts'
 import { applyEventProjection } from './projector.ts';
 import { buildInvite as buildInvitePackage, parseInvite } from './invite.ts';
 import { hubPortOf, orderHubCandidates, pickHubCandidate } from './hub-select.ts';
+import { ValidationError, requireEnum, requireKnownKeys, requireString } from './validate.ts';
 import { materializeSnapshot as materializeSnapshotFromMain } from './snapshot.ts';
 import { ToolRegistry } from './tool-registry.ts';
 
@@ -69,6 +73,8 @@ import type {
 } from '../../packages/protocol/contracts.ts';
 import type {
   Actor,
+  CloudProvider,
+  CloudSettings,
   PresenceState,
   Project,
   ProjectSettings,
@@ -88,6 +94,8 @@ export type TeamdOptions = {
   displayName?: string;
   /** 测试用：关闭日志落盘 */
   quiet?: boolean;
+  /** 测试用：云端中转轮询间隔（默认 15s） */
+  cloudPollMs?: number;
 };
 
 export type Teamd = {
@@ -115,11 +123,13 @@ export type Teamd = {
   }): Promise<Record<string, unknown>>;
   materializeSnapshot(): number;
   buildInvite(project: Project): string;
+  /** 云端中转配置（仅队长可改；传 {enabled:false} 停用） */
+  setCloud(input: unknown): Promise<Record<string, unknown>>;
   state(): {
     projectId: string | null;
     tracker: WorkstateTracker | null;
     submit: SubmitService | null;
-    sync: SyncClient | null;
+    sync: SyncEngine | null;
   };
 };
 
@@ -175,7 +185,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
   }
   let tracker: WorkstateTracker | null = null;
   let submit: SubmitService | null = null;
-  let sync: SyncClient | null = null;
+  let sync: SyncEngine | null = null;
   let computeModule: Module | null = null;
   let computeSurface: ComputeSurface | null = null;
 
@@ -572,42 +582,59 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     tracker.refresh();
     tracker.startWatching();
 
-    // ---- 选 Hub：多机协作必须连同一个 Hub ----
-    // 创建方：把本机 Hub 的 bootstrap 地址（含局域网 IP）写回项目，邀请包会带上
-    const hubPort = hubPortOf(config.hubUrl);
-    if (project.leaderId === config.memberId) {
-      const canonical = [config.hubUrl, ...lanUrls(hubPort)];
-      const merged = [...new Set([...canonical, ...project.hubUrls])];
-      if (JSON.stringify(merged) !== JSON.stringify(project.hubUrls)) {
-        project.hubUrls = merged;
-        store.putProject(project);
-      }
-    }
-    const preferRemote = project.leaderId !== config.memberId;
-    const candidates = orderHubCandidates(
-      [config.hubUrl, ...project.hubUrls.filter((item) => !samePort(item, config.port))],
-      preferRemote,
-    );
-    const picked = await pickHubCandidate(candidates);
-    const hubUrl = picked.url || config.hubUrl;
-    const hasRemote = candidates.some((item) => !/[:]\/\/(127\.0\.0\.1|localhost)[:/]/.test(item));
-    if (picked.reachable !== true && hasRemote) {
-      log.warn('所有局域网 Hub 地址都不可达，暂时连本机 Hub（两台机器会看不到彼此，请检查防火墙/邀请包）', {
-        candidates,
+    // ---- 同步通道：云端中转（v0.3.5）优先；没配置才走本地 Hub ----
+    const cloud = project.cloud;
+    if (cloud !== undefined && cloud.token !== '') {
+      log.info('使用云端中转', { provider: cloud.provider, repo: `${cloud.owner}/${cloud.repo}` });
+      sync = new CloudSyncClient({
+        cloud,
+        projectId,
+        nodeId: config.nodeId,
+        memberId: config.memberId,
+        store,
+        eventLog,
+        cas,
+        log: log.child('sync'),
+        ...(options.cloudPollMs === undefined ? {} : { pollMs: options.cloudPollMs }),
       });
     } else {
-      log.info('已连接 Hub', { hubUrl, reachable: picked.reachable });
+      // ---- 选 Hub：多机协作必须连同一个 Hub ----
+      // 创建方：把本机 Hub 的 bootstrap 地址（含局域网 IP）写回项目，邀请包会带上
+      const hubPort = hubPortOf(config.hubUrl);
+      if (project.leaderId === config.memberId) {
+        const canonical = [config.hubUrl, ...lanUrls(hubPort)];
+        const merged = [...new Set([...canonical, ...project.hubUrls])];
+        if (JSON.stringify(merged) !== JSON.stringify(project.hubUrls)) {
+          project.hubUrls = merged;
+          store.putProject(project);
+        }
+      }
+      const preferRemote = project.leaderId !== config.memberId;
+      const candidates = orderHubCandidates(
+        [config.hubUrl, ...project.hubUrls.filter((item) => !samePort(item, config.port))],
+        preferRemote,
+      );
+      const picked = await pickHubCandidate(candidates);
+      const hubUrl = picked.url || config.hubUrl;
+      const hasRemote = candidates.some((item) => !/[:]\/\/(127\.0\.0\.1|localhost)[:/]/.test(item));
+      if (picked.reachable !== true && hasRemote) {
+        log.warn('所有局域网 Hub 地址都不可达，暂时连本机 Hub（两台机器会看不到彼此，请检查防火墙/邀请包）', {
+          candidates,
+        });
+      } else {
+        log.info('已连接 Hub', { hubUrl, reachable: picked.reachable });
+      }
+      sync = new SyncClient({
+        hubUrl,
+        projectId,
+        nodeId: config.nodeId,
+        memberId: config.memberId,
+        store,
+        eventLog,
+        cas,
+        log: log.child('sync'),
+      });
     }
-    sync = new SyncClient({
-      hubUrl,
-      projectId,
-      nodeId: config.nodeId,
-      memberId: config.memberId,
-      store,
-      eventLog,
-      cas,
-      log: log.child('sync'),
-    });
     sync.onEvent((event) => {
       notify(event);
       applyEvent(event);
@@ -752,16 +779,28 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
         projectName: invite.projectName,
         projectId: invite.projectId,
         hubUrls: invite.hubUrls,
+        cloud: invite.cloud === undefined ? null : { provider: invite.cloud.provider, owner: invite.cloud.owner, repo: invite.cloud.repo },
       };
     }
     const existing = store.getProject(invite.projectId);
     if (existing !== null && existing.inviteSecret !== invite.secret) {
       throw new Error('邀请包密钥与本地记录不一致');
     }
-    // 重新加入时用最新邀请包里的 Hub 地址（旧邀请包可能指向过期的本机地址）
-    if (existing !== null && Array.isArray(invite.hubUrls) && invite.hubUrls.length > 0) {
-      existing.hubUrls = invite.hubUrls;
-      store.putProject(existing);
+    // 重新加入时用最新邀请包里的 Hub / 云端配置（旧邀请包可能指向过期地址或不含云端配置）
+    if (existing !== null) {
+      let changed = false;
+      if (Array.isArray(invite.hubUrls) && invite.hubUrls.length > 0) {
+        existing.hubUrls = invite.hubUrls;
+        changed = true;
+      }
+      if (invite.cloud !== undefined) {
+        existing.cloud = invite.cloud;
+        changed = true;
+      } else if (existing.cloud !== undefined) {
+        delete existing.cloud;
+        changed = true;
+      }
+      if (changed) store.putProject(existing);
     }
     const displayName = input.displayName?.trim() || config.displayName || defaultDisplayName();
     config = { ...config, projectId: invite.projectId, displayName };
@@ -774,6 +813,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
         inviteSecret: invite.secret,
         hubUrls: invite.hubUrls,
         settings: { ...DEFAULT_SETTINGS },
+        ...(invite.cloud === undefined ? {} : { cloud: invite.cloud }),
       },
     );
     currentProjectId = invite.projectId;
@@ -836,6 +876,67 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     };
   }
 
+  /** 云端中转设置（仅队长可改）：先探测仓库，再切换运行时。 */
+  async function setCloud(input: unknown): Promise<Record<string, unknown>> {
+    if (currentProjectId === null) throw new ValidationError('NO_PROJECT', '本机尚未加入项目');
+    const project = store.getProject(currentProjectId);
+    if (project === null) throw new ValidationError('NO_PROJECT', '项目不存在');
+    if (project.leaderId !== config.memberId) throw new ValidationError('FORBIDDEN', '只有队长可以修改云端中转');
+    const body = requireKnownKeys(input, ['enabled', 'provider', 'repo', 'token', 'branch', 'apiBase'], '云端中转参数');
+    if (body.enabled === false) {
+      if (project.cloud !== undefined) {
+        delete project.cloud;
+        store.putProject(project);
+        await buildRuntime();
+      }
+      return { ok: true, mode: 'hub', cloud: null };
+    }
+    const repoText = requireString(body.repo, '仓库地址', { max: 300 });
+    const detected: CloudProvider = /github\.com/i.test(repoText) ? 'github' : 'gitee';
+    const provider =
+      body.provider === undefined ? detected : requireEnum(body.provider, ['gitee', 'github'] as const, 'provider');
+    const parsed = parseCloudRepo(repoText, provider);
+    if (parsed === null) {
+      throw new ValidationError('BAD_INPUT', '仓库地址格式不对，应形如 https://gitee.com/用户名/仓库名');
+    }
+    const tokenInput = requireString(body.token, '令牌', { max: 300, optional: true, allowEmpty: true });
+    const token = tokenInput !== '' ? tokenInput : (project.cloud?.token ?? '');
+    if (token === '') {
+      throw new ValidationError('BAD_INPUT', '请填写仓库令牌（Gitee 私人令牌，勾选 projects 权限）');
+    }
+    const branchInput = requireString(body.branch, '分支', { max: 120, optional: true, allowEmpty: true });
+    const apiBaseInput = requireString(body.apiBase, 'API 地址', { max: 300, optional: true, allowEmpty: true });
+    const next: CloudSettings = {
+      provider: parsed.provider,
+      owner: parsed.owner,
+      repo: parsed.repo,
+      token,
+      ...(branchInput !== '' ? { branch: branchInput } : {}),
+      ...(apiBaseInput !== '' ? { apiBase: apiBaseInput } : {}),
+    };
+    const probe = new CloudRepo(next, { log: log.child('cloud') });
+    try {
+      await probe.probe();
+    } catch (error) {
+      throw new ValidationError('CLOUD_UNREACHABLE', `连接云端仓库失败：${(error as Error).message}`);
+    }
+    project.cloud = next;
+    store.putProject(project);
+    await buildRuntime();
+    log.info('云端中转已配置', { provider: next.provider, repo: `${next.owner}/${next.repo}` });
+    return {
+      ok: true,
+      mode: 'cloud',
+      cloud: {
+        provider: next.provider,
+        owner: next.owner,
+        repo: next.repo,
+        ...(next.branch ? { branch: next.branch } : {}),
+        webUrl: probe.webUrl,
+      },
+    };
+  }
+
   /**
    * 消息中心的数据依赖。全部用 getter 或闭包，保证读到的是**当前**的
    * projectId / submit / sync，而不是构造这一刻的快照。
@@ -886,6 +987,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     buildInvite,
     createProject,
     joinProject,
+    setCloud: (input: unknown) => setCloud(input),
     materializeSnapshot,
     remind(submission) {
       if (currentProjectId === null) return;
@@ -959,6 +1061,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     },
     createProject,
     joinProject,
+    setCloud,
     materializeSnapshot,
     buildInvite,
     state() {

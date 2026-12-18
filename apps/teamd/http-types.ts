@@ -10,7 +10,7 @@ import type { CenterDeps } from './center.ts';
 import type { Ledger } from '../../packages/core/ledger.ts';
 import type { SubmitService } from '../../packages/core/submit.ts';
 import type { WorkstateTracker } from '../../packages/core/workstate.ts';
-import type { SyncClient } from '../../packages/sync/client.ts';
+import type { SyncEngine } from '../../packages/sync/engine.ts';
 import type { CAS, EventBus, Logger, Store } from '../../packages/protocol/contracts.ts';
 import type {
   PresenceState,
@@ -43,7 +43,7 @@ export type HttpDeps = {
     projectId: string | null;
     tracker: WorkstateTracker | null;
     submit: SubmitService | null;
-    sync: SyncClient | null;
+    sync: SyncEngine | null;
   };
   agentId(): string;
   buildInvite(project: Project): string;
@@ -56,6 +56,8 @@ export type HttpDeps = {
     projectId: string;
     memberId: string;
   }>;
+  /** 云端中转设置（仅队长；{enabled:false} 停用） */
+  setCloud(input: unknown): Promise<Record<string, unknown>>;
   /** 把主干里有、工作副本里没有的文件落到磁盘（绝不覆盖本地已有文件） */
   materializeSnapshot(): number;
   remind(submission: Submission): void;

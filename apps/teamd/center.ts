@@ -502,7 +502,7 @@ export function buildCenter(deps: CenterDeps, memberId: string): CenterSnapshot 
 
   const presenceOf = (id: string): PresenceRow | undefined => presence.find((row) => row.memberId === id);
   const isOnline = (row: PresenceRow | undefined): boolean =>
-    row !== undefined && now - row.lastSeen <= 20_000 && row.connection === 'connected';
+    row !== undefined && now - row.lastSeen <= 60_000 && row.connection === 'connected';
   const meRow = presenceOf(memberId);
   const meMember = members.find((member) => member.memberId === memberId);
 

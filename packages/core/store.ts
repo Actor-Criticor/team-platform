@@ -8,6 +8,7 @@ import { migrate } from './migrations.ts';
 import { createLogger, silentLogger } from './log.ts';
 import type { Logger, Store, IdentityRow } from '../protocol/contracts.ts';
 import type {
+  CloudSettings,
   Conflict,
   LedgerEntry,
   Manifest,
@@ -445,10 +446,11 @@ export class SqliteStore implements Store {
   putProject(p: Project): void {
     this.db
       .prepare(
-        `INSERT INTO projects (projectId, name, createdAt, leaderId, inviteSecret, hubUrls, settings)
-         VALUES (?,?,?,?,?,?,?)
+        `INSERT INTO projects (projectId, name, createdAt, leaderId, inviteSecret, hubUrls, settings, cloud)
+         VALUES (?,?,?,?,?,?,?,?)
          ON CONFLICT(projectId) DO UPDATE SET name = excluded.name, leaderId = excluded.leaderId,
-           inviteSecret = excluded.inviteSecret, hubUrls = excluded.hubUrls, settings = excluded.settings`,
+           inviteSecret = excluded.inviteSecret, hubUrls = excluded.hubUrls, settings = excluded.settings,
+           cloud = excluded.cloud`,
       )
       .run(
         p.projectId,
@@ -458,6 +460,7 @@ export class SqliteStore implements Store {
         p.inviteSecret,
         JSON.stringify(p.hubUrls),
         JSON.stringify(p.settings ?? DEFAULT_SETTINGS),
+        p.cloud === undefined ? null : JSON.stringify(p.cloud),
       );
   }
 
@@ -474,6 +477,9 @@ export class SqliteStore implements Store {
       inviteSecret: String(row.inviteSecret),
       hubUrls: parse<string[]>(row.hubUrls as string, []),
       settings: parse<ProjectSettings>(row.settings as string, DEFAULT_SETTINGS),
+      ...(typeof row.cloud === 'string' && row.cloud !== ''
+        ? { cloud: parse<CloudSettings>(row.cloud, null as unknown as CloudSettings) }
+        : {}),
     };
   }
 
