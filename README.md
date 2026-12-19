@@ -44,7 +44,19 @@ npm test                       # 全量测试
 3. 点安装，完成后**重启 DSH**。左侧会出现「团队」图标。
 
 > 想锁死版本可填带 commit 的写法（界面支持 GitHub 地址规格）：`github:Actor-Criticor/dsh-plugin-team-platform#7ce8e3976a8d0dbefcd40bb0b736fde33ac8348d`；若界面不接受就填普通地址。
-> 此方式与「安装源」无关，对方机器要能连 `github.com`；校园网/跨省网络不稳时用方式二。
+> 此方式与「安装源」无关，对方机器要能连 `github.com`，且 **pnpm 解析 git 依赖需要本机装有 `git`**；没有 git 或连不上 GitHub 时用下面的 tgz 直链。
+
+### 方式一 B：DSH 插件界面填 tgz 直链（不用装 git）
+
+在 DSH 插件页「添加插件」直接填这个地址（已实测可下载，195KB）：
+
+```
+https://cdn.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@7c48b0bff99386f50a43916303dbaa5da6d5e29e/dsh-plugin-team-platform-0.4.0.tgz
+```
+
+点安装 → 重启 DSH。这条**只走 HTTPS 下载，不需要 git**，但本机仍要有 pnpm；如果 `cdn.jsdelivr.net` 不通，把域名换成 `fastly.jsdelivr.net` 再试。
+
+> 注意区分：填 GitHub 仓库地址时 pnpm 当它是 git 依赖，会调用 `git ls-remote`；填以 `.tgz` 结尾的直链时 pnpm 只下载压缩包，不调用 git。
 
 ### 方式二：发本地包（GitHub 慢或不通时最稳）
 
