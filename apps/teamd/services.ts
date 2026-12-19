@@ -160,7 +160,8 @@ export function buildStatus(deps: HttpDeps): Record<string, unknown> {
     changesTotal: state.submit === null ? 0 : state.submit.changeCount(),
     submissions: {
       pending: pending.length,
-      pendingForMe: pending.filter((item) => item.reviewers.includes(deps.config.memberId)).length,
+      // 与消息中心/收件箱一致：指定的审批人 + 目录审批策略的审批人都算
+      pendingForMe: inbox.counts.approvals,
       minePending: pending.filter((item) => item.memberId === deps.config.memberId).length,
     },
     conflicts: { open: conflicts.length, list: conflicts.map(publicConflict) },

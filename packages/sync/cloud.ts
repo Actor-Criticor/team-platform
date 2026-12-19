@@ -66,6 +66,13 @@ const PRESENCE_PREFIX = 'tp:presence:';
 /** 整文件上限：Gitee 单文件 50MB，5MB 整传最省请求；更大内容按 5MB 分块。 */
 const WHOLE_LIMIT = 5 * 1024 * 1024;
 
+/**
+ * 空内容的哈希。
+ * Gitee Contents API 拒绝空文件（HTTP 400「content is empty」），所以 0 字节内容**不写对象**：
+ * 空内容的哈希是固定的，本地 CAS 与远端都按这个哈希隐式还原，不占仓库空间。
+ */
+const EMPTY_HASH = sha256Hex(Buffer.alloc(0));
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -130,12 +137,17 @@ class CloudBlobTransport implements BlobTransport {
       } catch {
         // 远端也读不到就把原始错误抛出去
       }
-      throw error;
+      throw new Error(`写入内容对象 ${path}（${data.length} 字节）失败：${(error as Error).message}`);
     }
   }
 
   async putBlob(hash: string, data: Buffer): Promise<void> {
     if (this.getMeta(hash) !== null) return;
+    if (data.length === 0) {
+      if (hash !== EMPTY_HASH) throw new Error(`空内容哈希不一致：${hash.slice(0, 12)}`);
+      this.setMeta(hash, 'empty');
+      return;
+    }
     const limit = WHOLE_LIMIT;
     if (data.length <= limit) {
       await this.createImmutable(`objects/${hash}`, data, `tp:obj:${hash}`);
@@ -154,6 +166,10 @@ class CloudBlobTransport implements BlobTransport {
   }
 
   async getBlob(hash: string): Promise<Buffer | null> {
+    if (hash === EMPTY_HASH) {
+      this.setMeta(hash, 'empty');
+      return Buffer.alloc(0);
+    }
     const known = this.getMeta(hash);
     try {
       if (known !== 'chunked') {
@@ -195,7 +211,8 @@ class CloudBlobTransport implements BlobTransport {
   }
 
   async hasBlobs(hashes: string[]): Promise<string[]> {
-    return hashes.filter((hash) => this.getMeta(hash) !== null);
+    // 空内容天然"远端已有"（对象不存在，由哈希隐含），不要再尝试上传。
+    return hashes.filter((hash) => hash === EMPTY_HASH || this.getMeta(hash) !== null);
   }
 }
 

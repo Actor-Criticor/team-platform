@@ -307,9 +307,14 @@ async function refresh() {
 /* ------------------------------ 顶栏 ------------------------------ */
 
 function renderTop(center) {
-  $('conn-dot').className = `dot ${center.top.sync.connection === 'connected' ? 'ok' : 'bad'}`;
+  const sync = center.top.sync ?? {};
+  const syncError = typeof sync.lastError === 'string' && sync.lastError !== '' ? sync.lastError : '';
+  // 写失败（如上传被拒）时连接仍是 connected，但用户必须能看到"同步异常"
+  $('conn-dot').className = `dot ${sync.connection === 'connected' && syncError === '' ? 'ok' : 'bad'}`;
+  $('conn-dot').title = syncError;
   $('project-name').textContent = center.top.projectName;
-  $('online-text').textContent = `在线 ${center.top.online}/${center.top.total}`;
+  $('online-text').textContent = `在线 ${center.top.online}/${center.top.total}${syncError ? ' · 同步异常' : ''}`;
+  $('online-text').title = syncError;
 
   // 算力没开时状态没有意义：固定显示「正常」，芯片不可点
   const computeOn = center.compute?.enabled === true;
@@ -1065,15 +1070,16 @@ async function showTeamRepo() {
   const status = info.sync ?? {};
   if (cloud !== null) {
     const connected = status.connection === 'connected';
-    const stateText = connected
-      ? '已连接'
-      : status.lastError
-        ? `连接失败（${String(status.lastError).slice(0, 80)}）`
+    // 管道通但写入失败（如 Gitee 拒收）也算同步异常，不能显示"已连接"了事
+    const stateText = status.lastError
+      ? `同步异常（${String(status.lastError).slice(0, 100)}）`
+      : connected
+        ? '已连接'
         : '连接中…';
     const lines = [
       `团队仓库：${cloud.webUrl}`,
       `分支：${cloud.branch ?? '默认分支'}`,
-      `连接状态：${stateText}`,
+      `同步状态：${stateText}`,
       `待上传事件：${status.outbox ?? 0} 个`,
     ];
     const html = `<div class="repo-info">${lines

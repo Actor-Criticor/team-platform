@@ -131,6 +131,11 @@ export async function createMockCloud(
             return;
           }
           const data = Buffer.from(body.content, 'base64');
+          // 与真实 Gitee 一致：空文件内容会被 Contents API 拒绝（400 content is empty）
+          if (data.length === 0) {
+            sendJson(res, 400, { messages: ['content is empty'] });
+            return;
+          }
           if (method === 'POST') {
             if (files.has(filePath)) {
               sendJson(res, 400, { message: '文件新建失败' });
