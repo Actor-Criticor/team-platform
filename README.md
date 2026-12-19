@@ -33,19 +33,26 @@ npm test                       # 全量测试
 
 插件包是**自包含**的：打包时会把 teamd 运行时（`apps/` + `packages/`）一起塞进 `plugin/runtime/`，所以别人只需要这一个 tgz，不需要 clone 本仓库。
 
-**DSH 应用内「添加插件」弹窗**可以装，但它是**输入式安装器**（不是商店，不能搜索）：只接受「npm 包名 / GitHub 仓库地址 / 本地目录路径」三种来源。
+**DSH 应用内「添加插件」**是**输入式安装器**（不是商店，不能搜索）：接受「npm 包名 / GitHub 仓库地址 / 本地目录（或本地 `.tgz`）路径」。GitHub 地址与 `.tgz` 直链**不经过「安装源」**，需要本机直接能访问 GitHub；访问不了就用本地包。
 
-- **GitHub 仓库地址（只是插件安装源，与团队仓库无关；仓库必须是公开的）**：本插件单独发布在
-  [dsh-plugin-team-platform（独立仓库）](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，
-  在弹窗里粘贴 `https://github.com/Actor-Criticor/dsh-plugin-team-platform` → 安装 → 重启 DSH。
-- **本地目录**：把 `dsh-plugin-team-platform-0.4.0.tgz` 解压后，粘贴解压出来的 `package` 目录路径。
-- **npm 包名**：插件发布到 npm 后，直接输入 `dsh-plugin-team-platform`（弹窗里的「安装源」只对这种方式生效）。
+### 方式一：DSH 插件界面填 GitHub 地址（对方能访问 GitHub）
 
-不习惯用弹窗的话，命令行安装方式如下。
+本插件单独发布在公开仓库 [dsh-plugin-team-platform](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，当前 `main` 就是 v0.4.0（commit `7ce8e39`）。
 
-### 给别人装（最简单：发一个 tgz）
+1. 打开 DSH 的插件页 → 点「添加插件」。
+2. 输入：`https://github.com/Actor-Criticor/dsh-plugin-team-platform`
+3. 点安装，完成后**重启 DSH**。左侧会出现「团队」图标。
 
-把 `dsh-plugin-team-platform-0.4.0.tgz` 发给对方（在 `dist/` 或用 `cd plugin && npm pack` 生成），对方在自己的电脑上执行：
+> 想锁死版本可填带 commit 的写法（界面支持 GitHub 地址规格）：`github:Actor-Criticor/dsh-plugin-team-platform#7ce8e3976a8d0dbefcd40bb0b736fde33ac8348d`；若界面不接受就填普通地址。
+> 此方式与「安装源」无关，对方机器要能连 `github.com`；校园网/跨省网络不稳时用方式二。
+
+### 方式二：发本地包（GitHub 慢或不通时最稳）
+
+把 `dist/dsh-plugin-team-platform-0.4.0.zip` 发给对方（或 `dist/dsh-plugin-team-platform-0.4.0.tgz`）：
+
+- **zip**：对方解压 → DSH 插件页「添加插件」→ 填**解压目录的绝对路径**（目录里要有 `package.json`）→ 安装 → 重启 DSH。
+- **tgz**：解压后填 `package` 目录的绝对路径；或直接把 tgz 的绝对路径填进「添加插件」输入框。
+- 不习惯用界面时，命令行安装：
 
 ```bash
 # Windows（路径换成实际位置）
@@ -55,7 +62,11 @@ dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.4.0.tgz
 dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.4.0.tgz
 ```
 
-然后**重启 DSH**，左侧会出现「团队」图标。点开 → 选择/打开工作区 → 打开二级开关即可（首次会让你建项目或粘贴邀请包）。
+然后**重启 DSH**，左侧会出现「团队」图标。点开 → 选择/打开工作区 → 打开二级开关即可（首次会让你发起组队或粘贴邀请包）。
+
+> **已装过旧版（0.3.x）**：DSH 不会自动升级。建议先关闭 DSH（旧 teamd 进程会占用插件目录），再用命令行 `dsh plugin --profile web add github:Actor-Criticor/dsh-plugin-team-platform#7ce8e3976a8d0dbefcd40bb0b736fde33ac8348d` 或 `file:...\dsh-plugin-team-platform-0.4.0.tgz` 覆盖安装，然后重新打开 DSH；或在插件页卸载旧版后重装（若提示「文件被占用」，就改用命令行并先关 DSH）。
+>
+> **npm 包名**：目前**没有发布到 npm**（`dsh-plugin-team-platform` 在 npm 上 404），所以不能只填包名；包名安装要等以后发布。
 
 对方的机器上需要：**DSH ≥ 0.2.0-rc.2（web profile）+ Node ≥ 24**。团队工具与工作台由插件自带的 runtime 跑，不需要额外安装 team-platform。
 
