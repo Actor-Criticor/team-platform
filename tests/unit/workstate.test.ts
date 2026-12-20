@@ -116,6 +116,39 @@ test('主干里有的文件被删掉 → deleted（hash 为 null）', () => {
   assert.equal(changes[0].hash, null);
 });
 
+test('主干有、基线没有、本地还没落地的新文件不算删除', () => {
+  const ctx = setup();
+  const base = commitInto(ctx, 'code/a.py', 'v1\n');
+  ctx.store.putSnapshot('p_abcd1234', base);
+  ctx.tracker.setBase(base);
+  ctx.tracker.refresh();
+  const newHash = ctx.cas.put('new file\n');
+  const head: Manifest = {
+    ...base,
+    snapshotId: 'b'.repeat(64),
+    parent: base.snapshotId,
+    files: {
+      ...base.files,
+      'code/new.py': { hash: newHash, size: 9, mode: '100644' },
+    },
+  };
+  ctx.store.putSnapshot('p_abcd1234', head);
+
+  // 还没点「更新仓库」：新文件不在工作副本里，但这不是用户删的，不能进待提交删除项
+  assert.deepEqual(ctx.tracker.refresh(), []);
+});
+
+test('主干已删除且本地也没有的文件不算本地删除', () => {
+  const ctx = setup();
+  const base = commitInto(ctx, 'code/a.py', 'v1\n');
+  ctx.store.putSnapshot('p_abcd1234', base);
+  ctx.tracker.setBase(base);
+  const head: Manifest = { ...base, snapshotId: 'c'.repeat(64), parent: base.snapshotId, files: {} };
+  ctx.store.putSnapshot('p_abcd1234', head);
+  removeTree(path.join(ctx.root, 'code'));
+  assert.deepEqual(ctx.tracker.refresh(), []);
+});
+
 test('本地新增后又删掉 → 不残留变更', () => {
   const ctx = setup();
   writeFileAtomic(path.join(ctx.root, 'tmp.txt'), 'x');

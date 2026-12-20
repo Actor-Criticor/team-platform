@@ -46,16 +46,21 @@ export type CloudSyncOptions = {
   eventLog: EventLog;
   cas: CAS;
   log?: Logger;
-  /** 轮询间隔（毫秒，默认 15s） */
+  /** 事件轮询间隔（毫秒，默认 8s） */
   pollMs?: number;
+  /** 在线状态轮询间隔（毫秒，默认 15s）；与事件轮询解耦，避免在线状态轮询拖慢消息接收 */
+  presencePollMs?: number;
   /** 心跳间隔（毫秒，默认 20s）；团队仓库在线判定阈值 60s */
   heartbeatMs?: number;
+  /** 最新快照的清单与内容真正落库后回调（用于刷新工作副本变更列表） */
+  onSnapshotReady?: (snapshotId: string) => void;
   now?: () => number;
   retryBaseMs?: number;
   maxBackoffMs?: number;
 };
 
-const DEFAULT_POLL_MS = 15_000;
+const DEFAULT_POLL_MS = 8_000;
+const DEFAULT_PRESENCE_POLL_MS = 15_000;
 const DEFAULT_HEARTBEAT_MS = 20_000;
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
@@ -93,6 +98,16 @@ function presenceMemberFromCommit(message: string): string | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+/** 因果回放顺序：lamport 升序；同 lamport 用 createdAt/origin/eventId 保证稳定。 */
+function compareEvents(left: TeamEvent, right: TeamEvent): number {
+  return (
+    left.lamport - right.lamport ||
+    left.createdAt - right.createdAt ||
+    (left.origin < right.origin ? -1 : left.origin > right.origin ? 1 : 0) ||
+    (left.eventId < right.eventId ? -1 : left.eventId > right.eventId ? 1 : 0)
+  );
 }
 
 /* --------------------------- 内容块传输 --------------------------- */
@@ -226,6 +241,8 @@ export class CloudSyncClient implements SyncEngine {
   private cas: CAS;
   private log: Logger;
   private pollMs: number;
+  private presencePollMs: number;
+  private lastPresencePollAt = 0;
   private heartbeatMs: number;
   private baseBackoffMs: number;
   private maxBackoffMs: number;
@@ -242,6 +259,8 @@ export class CloudSyncClient implements SyncEngine {
   private presence: PresenceTracker;
   private lastError: string | null = null;
   private lastWriteError: string | null = null;
+  /** 最新快照的内容还没拉齐（例如网络抖动导致部分 blob 失败），下一轮继续补 */
+  private lastContentError: string | null = null;
   private reconnectCount = 0;
 
   private initialized = false;
@@ -252,6 +271,8 @@ export class CloudSyncClient implements SyncEngine {
   private seeded = false;
   private seenFiles = new Set<string>();
   private initialSyncDone = false;
+  /** 上一轮有事件文件读取失败：下一轮必须全量翻页补齐，不能因为首页已见文件就提前停止。 */
+  private forceFullScan = false;
   private pendingManifests = new Map<string, string>();
   /** 已收到、还没开始拉内容的快照事件：snapshotId -> event */
   private pendingSnapshotEvents = new Map<string, TeamEvent>();
@@ -273,6 +294,10 @@ export class CloudSyncClient implements SyncEngine {
     this.cas = options.cas;
     this.log = options.log ?? silentLogger();
     this.pollMs = Math.max(200, options.pollMs ?? DEFAULT_POLL_MS);
+    this.presencePollMs = Math.max(
+      this.pollMs,
+      options.presencePollMs ?? DEFAULT_PRESENCE_POLL_MS,
+    );
     this.heartbeatMs = Math.max(500, options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS);
     this.baseBackoffMs = options.retryBaseMs ?? BASE_BACKOFF_MS;
     this.maxBackoffMs = options.maxBackoffMs ?? MAX_BACKOFF_MS;
@@ -323,7 +348,7 @@ export class CloudSyncClient implements SyncEngine {
       },
       backoffMs: this.backoffMs,
       reconnects: this.reconnectCount,
-      lastError: this.lastError ?? this.lastWriteError,
+      lastError: this.lastError ?? this.lastWriteError ?? this.lastContentError,
     };
   }
 
@@ -407,7 +432,9 @@ export class CloudSyncClient implements SyncEngine {
     const pulled = await this.runExclusive(async () => {
       const count = await this.pollEventsUnlocked();
       await this.retryPendingUnlocked('补拉后');
+      await this.ensureLatestSnapshotContentUnlocked();
       await this.pollPresenceUnlocked();
+      this.lastPresencePollAt = this.now();
       return count;
     });
     // 加入快路径：只等最新快照的清单+内容；历史快照的内容在后台继续补。
@@ -448,7 +475,13 @@ export class CloudSyncClient implements SyncEngine {
     await this.seedIfNeededUnlocked();
     await this.pollEventsUnlocked();
     await this.retryPendingUnlocked('心跳');
-    await this.pollPresenceUnlocked();
+    await this.ensureLatestSnapshotContentUnlocked();
+    // 在线状态不是消息主链路：按较慢的节奏轮询，省下的请求留给事件轮询
+    const now = this.now();
+    if (now - this.lastPresencePollAt >= this.presencePollMs) {
+      await this.pollPresenceUnlocked();
+      this.lastPresencePollAt = now;
+    }
     await this.flushOwnUnlocked();
   }
 
@@ -526,7 +559,19 @@ export class CloudSyncClient implements SyncEngine {
   /* ------------------------------ 事件读取 ----------------------------- */
 
   private async pollEventsUnlocked(): Promise<number> {
-    let pulled = 0;
+    /**
+     * 先把本轮遇到的事件全部读出来，再按 Lamport 因果序回放。
+     *
+     * Gitee 的 commits 列表是新→旧；如果边读边回放，迟到加入的节点会先看到
+     * `submit.accepted`、后看到 `submit.requested`，于是 accepted 被忽略、提交永远停在
+     * 待审批。事件文件不可变，收集完再排序不会增加网络请求，只是多占一点内存。
+     *
+     * 读失败时**不能**把文件标记为已见：否则这条事件在本机永久丢失、队友的消息就真的
+     * "收不到"了。这里让整轮 poll 抛错并进入退避重试，读不到的文件下轮重新读。
+     */
+    const collected: TeamEvent[] = [];
+    const newFiles: string[] = [];
+    const fullScan = !this.initialSyncDone || this.forceFullScan;
     let page = 1;
     for (;;) {
       const commits = await this.repo.listCommits({ path: 'events', perPage: 100, page });
@@ -540,11 +585,17 @@ export class CloudSyncClient implements SyncEngine {
           sawSeen = true;
           continue;
         }
-        if (!this.running) return pulled;
-        const data = await this.repo.readFile(path);
+        if (!this.running) return 0;
+        let data: Buffer | null = null;
+        try {
+          data = await this.repo.readFile(path);
+        } catch (error) {
+          this.forceFullScan = true;
+          throw error;
+        }
         if (data === null) {
-          this.seenFiles.add(path);
-          continue;
+          this.forceFullScan = true;
+          throw new Error(`团队仓库事件文件不存在或读取失败：${path}`);
         }
         for (const line of data.toString('utf8').split('\n')) {
           if (line.trim() === '') continue;
@@ -555,24 +606,32 @@ export class CloudSyncClient implements SyncEngine {
             this.log.warn('团队仓库事件行不是合法 JSON，已跳过', { path });
             continue;
           }
-          if (this.handleEvent(event)) pulled += 1;
+          collected.push(event);
         }
-        this.seenFiles.add(path);
+        newFiles.push(path);
         newOnPage += 1;
       }
-      if (newOnPage > 0) this.saveSeen();
       if (commits.length < 100) break;
-      if (this.initialSyncDone) {
+      if (!fullScan) {
         // 增量：新提交一定在最新页顶部；一旦遇到已见过的文件，更旧的就都见过了
         if (sawSeen || newOnPage === 0) break;
-      } else if (newOnPage === 0 && sawSeen) {
+      } else if (!this.forceFullScan && newOnPage === 0 && sawSeen) {
         // 首次同步：翻页到没有新东西/页尾
         break;
       }
       page += 1;
       if (page > 200) break;
     }
+
+    collected.sort(compareEvents);
+    let pulled = 0;
+    for (const event of collected) {
+      if (this.handleEvent(event)) pulled += 1;
+    }
+    for (const path of newFiles) this.seenFiles.add(path);
+    if (newFiles.length > 0) this.saveSeen();
     this.initialSyncDone = true;
+    this.forceFullScan = false;
     this.startSnapshotPulls();
     return pulled;
   }
@@ -677,6 +736,19 @@ export class CloudSyncClient implements SyncEngine {
     this.storeManifest(payload.snapshotId, data);
     const manifest = JSON.parse(data.toString('utf8')) as Manifest;
     await this.blobSync.pull(manifestHashes(manifest));
+    this.notifySnapshotReady(payload.snapshotId);
+  }
+
+  /** 只通知最新快照：历史快照补齐时不重复触发工作副本刷新。 */
+  private notifySnapshotReady(snapshotId: string): void {
+    if (this.latestSnapshotId !== null && snapshotId !== this.latestSnapshotId) return;
+    const callback = this.options.onSnapshotReady;
+    if (callback === undefined) return;
+    try {
+      callback(snapshotId);
+    } catch (error) {
+      this.log.warn('快照就绪回调失败', { error: (error as Error).message });
+    }
   }
 
   private storeManifest(snapshotId: string, data: Buffer): void {
@@ -721,10 +793,37 @@ export class CloudSyncClient implements SyncEngine {
       if (result.failed.length > 0) {
         this.log.warn('快照内容仍有缺失', { snapshotId, missing: result.failed.length, reason });
       }
+      this.notifySnapshotReady(snapshotId);
       recovered += 1;
       this.log.info('补齐团队仓库快照清单', { snapshotId, reason });
     }
     return recovered;
+  }
+
+  /**
+   * 最新快照的内容补齐：快照事件到了，但个别 blob 可能因网络抖动没拉下来。
+   * 每轮只检查 CAS 缺哪些、缺才发请求；补不齐会在 lastError 里显示"同步异常"，下一轮继续。
+   */
+  private async ensureLatestSnapshotContentUnlocked(): Promise<void> {
+    const manifest = this.store.latestSnapshot(this.options.projectId);
+    if (manifest === null) {
+      this.lastContentError = null;
+      return;
+    }
+    const missing = manifestHashes(manifest).filter((hash) => !this.cas.has(hash));
+    if (missing.length === 0) {
+      this.lastContentError = null;
+      return;
+    }
+    const result = await this.blobSync.pull(missing);
+    if (result.failed.length > 0) {
+      this.lastContentError = `最新快照有 ${result.failed.length} 个文件内容未拉取，正在重试`;
+      this.log.warn('最新快照内容缺失，稍后重试', { missing: result.failed.length });
+      return;
+    }
+    this.lastContentError = null;
+    this.log.info('最新快照内容已补齐', { files: missing.length });
+    this.notifySnapshotReady(manifest.snapshotId);
   }
 
   private async getBlobSafe(hash: string): Promise<Buffer | null> {

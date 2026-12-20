@@ -57,7 +57,7 @@ import {
   writeRepoLocation,
 } from './repo.ts';
 import { createHttpServer, type ComputeSurface, type HttpDeps } from './http.ts';
-import { applyEventProjection } from './projector.ts';
+import { applyEventProjection, repairProjection } from './projector.ts';
 import { buildInvite as buildInvitePackage, parseInvite } from './invite.ts';
 import { hubPortOf, orderHubCandidates, pickHubCandidate } from './hub-select.ts';
 import { ValidationError, requireKnownKeys, requireString } from './validate.ts';
@@ -94,7 +94,7 @@ export type TeamdOptions = {
   displayName?: string;
   /** 测试用：关闭日志落盘 */
   quiet?: boolean;
-  /** 测试用：团队仓库轮询间隔（默认 15s） */
+  /** 测试用：团队仓库轮询间隔（默认 8s） */
   cloudPollMs?: number;
 };
 
@@ -360,14 +360,16 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     return buildInvitePackage(project, hubPortOf(config.hubUrl));
   }
 
-  /** 主干落地（实现见 snapshot.ts）。 */
-  function materializeSnapshot(): number {
+  /** 主干落地（实现见 snapshot.ts）：只更新本地未改过的文件，本地修改永不覆盖。 */
+  function materializeSnapshot(options: { restoreDeleted?: boolean } = {}): number {
     return materializeSnapshotFromMain({
       store,
       cas,
       workspaceDir: repoRoot(),
       projectId: currentProjectId,
       log,
+      base: tracker?.baseManifest() ?? null,
+      restoreDeleted: options.restoreDeleted ?? true,
       onWritten: () => tracker?.refresh(),
     });
   }
@@ -482,7 +484,11 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     };
     const entries: Array<Record<string, unknown>> = [];
 
-    for (const snapshot of store.listSnapshots(currentProjectId, count)) {
+    // 从主干头沿 parent 链往回走：比按插入顺序/时间排序可靠（历史快照可能先于新快照插入）
+    let snapshot = store.latestSnapshot(currentProjectId);
+    let walked = 0;
+    while (snapshot !== null && walked < count) {
+      walked += 1;
       // 快照里的 files 是**累计清单**，日志只关心这一次提交相对父快照变了哪些文件
       const parent = snapshot.parent === null ? null : store.getSnapshot(currentProjectId, snapshot.parent);
       const parentFiles = parent?.files ?? {};
@@ -502,6 +508,7 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
         paths,
         total: paths.length,
       });
+      snapshot = snapshot.parent === null ? null : store.getSnapshot(currentProjectId, snapshot.parent);
     }
 
     for (const event of store.latestEvents(currentProjectId, 400)) {
@@ -556,6 +563,12 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
     const projectId = currentProjectId;
     const project = store.getProject(projectId);
     if (project === null) return;
+    // 兼容 0.4.1 及更早版本可能留下的"终态丢失"（先收到 accepted 后收到 requested）
+    try {
+      repairProjection({ store, projectId, log: log.child('projector') });
+    } catch (error) {
+      log.warn('历史终态修复失败（不影响启动）', { error: (error as Error).message });
+    }
 
     tracker = new WorkstateTracker({
       rootDir: repoRoot(),
@@ -580,6 +593,9 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
       memberId: config.memberId,
       displayName: config.displayName,
       log: log.child('submit'),
+      materialize: () => {
+        materializeSnapshot({ restoreDeleted: false });
+      },
     });
     tracker.refresh();
     tracker.startWatching();
@@ -598,6 +614,26 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
         cas,
         log: log.child('sync'),
         ...(options.cloudPollMs === undefined ? {} : { pollMs: options.cloudPollMs }),
+        onSnapshotReady: () => {
+          try {
+            tracker?.refresh();
+            if (tracker === null || currentProjectId === null) return;
+            const latest = store.latestSnapshot(currentProjectId);
+            if (latest === null || tracker.changes().length > 0) return;
+            // 只有工作副本完整包含最新快照时才能推进基线；否则新文件还没落地，
+            // 推进后会被误判成"本地删除"。
+            for (const relPath of Object.keys(latest.files)) {
+              try {
+                if (!exists(path.join(repoRoot(), relPath))) return;
+              } catch {
+                return;
+              }
+            }
+            tracker.setBase(latest);
+          } catch (error) {
+            log.warn('快照就绪后重扫失败', { error: (error as Error).message });
+          }
+        },
       });
     } else {
       // ---- 选 Hub：多机协作必须连同一个 Hub ----
@@ -641,6 +677,16 @@ export function createTeamd(options: TeamdOptions = {}): Teamd {
       notify(event);
       applyEvent(event);
       healBase('收到事件');
+      // 远端来了新快照：重扫工作副本，清掉"我的提交已合入"这类过期变更项。
+      // 这里不自动 materialize：本地若有意删除/修改了基线文件，自动同步会干扰本地意图；
+      // 新文件与远端修改由用户点「更新仓库」补齐（只更新本地未改过的文件，本地修改永不覆盖）。
+      if (event.type === EV.SNAPSHOT_CREATED) {
+        try {
+          tracker?.refresh();
+        } catch (error) {
+          log.warn('收到快照后重扫失败', { error: (error as Error).message });
+        }
+      }
     });
     if (config.computeEnabled && computeModule === null) {
       computeModule = await loadComputeModule();

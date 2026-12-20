@@ -27,7 +27,7 @@
 | `team_status` | 无 | 项目名、基线、未提交数、待审批/待我审批、未读、同步、算力 | `GET /api/status` |
 | `team_list_changes` | 无 | 变更列表（`path`、`status`、`add`、`del`） | `GET /api/projects/:pid/workstate` |
 | `team_submit` | `message`(必填)、`paths?`、`reviewers?` | 提交；冲突返回冲突详情，不静默覆盖 | `POST /api/projects/:pid/submit` |
-| `team_pull` | 无 | 拉远端、补缺失文件到工作副本、**不覆盖本地已有文件** | `POST /api/projects/:pid/pull` |
+| `team_pull` | 无 | 拉远端；安全同步工作副本：补齐新文件、更新本地未修改的旧文件、删除本地未修改的旧文件；**本地修改/本地删除永不覆盖** | `POST /api/projects/:pid/pull` |
 | `team_inbox` | 无 | 结构化未读摘要（模板拼装，非模型总结） | `GET /api/inbox` |
 | `team_ledger_append` | `kind`、`body`、`refs`(必填) | 追加台账结论，`refs` 必须 `snap:/file:/run:/task:` | `POST /api/projects/:pid/ledger` |
 | `team_remind` | `submissionId` | 提醒审批人，不会自动通过 | `POST /api/submissions/:id/remind` |

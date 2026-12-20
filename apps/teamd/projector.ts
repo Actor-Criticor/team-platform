@@ -33,6 +33,35 @@ export type ProjectionDeps = {
  * @param deps 依赖
  * @param event 待回放事件
  */
+/**
+ * 修复历史回放顺序造成的"终态丢失"：
+ * 0.4.1 之前/之中，Gitee 事件按新→旧回放，`submit.accepted` 可能先于 `submit.requested`
+ * 被消费（当时 submission 还不存在，于是被忽略），之后提交永远停在 pending。
+ * 启动时按 lamport 升序重放所有终态事件（accepted/rejected/conflict.resolved）：
+ * 对已经 pending/open 的记录是幂等的，能把上述历史残留修正回来。
+ */
+export function repairProjection(deps: ProjectionDeps): number {
+  const { store, projectId } = deps;
+  if (projectId === null) return 0;
+  const total = store.eventCount(projectId);
+  if (total === 0) return 0;
+  const events = store.latestEvents(projectId, total);
+  let replayed = 0;
+  for (const event of events) {
+    if (
+      event.type !== EV.SUBMIT_ACCEPTED &&
+      event.type !== EV.SUBMIT_REJECTED &&
+      event.type !== EV.CONFLICT_RESOLVED
+    ) {
+      continue;
+    }
+    applyEventProjection(deps, event);
+    replayed += 1;
+  }
+  if (replayed > 0) deps.log.info('已重放历史终态事件', { replayed });
+  return replayed;
+}
+
 export function applyEventProjection(deps: ProjectionDeps, event: TeamEvent): void {
   const { store, projectId, log } = deps;
   if (projectId === null) return;

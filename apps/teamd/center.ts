@@ -130,8 +130,11 @@ export type CenterSnapshot = {
   /** 红点：有"进入工作台之后才到"的新消息 */
   hasNew: boolean;
   ackLamport: number;
+  /** 红点确认时的本地事件条数（与 lamport 双水位，避免节点间 lamport 交叉导致漏红点） */
+  ackEventCount: number;
   seenLamport: number;
   latestLamport: number;
+  latestEventCount: number;
 };
 
 /* ------------------------------ 事件 payload ------------------------------ */
@@ -282,6 +285,7 @@ export function markMessagesRead(store: Store, memberId: string, ids: string[]):
 /* ----------------------------- 红点确认 ----------------------------- */
 
 const ACK_KEY = (memberId: string): string => `center.ack.${memberId}`;
+const ACK_COUNT_KEY = (memberId: string): string => `center.ackCount.${memberId}`;
 
 /** 红点确认水位：最后一次"进入工作台看到消息"时的 lamport。 */
 export function readAckLamport(store: Store, memberId: string): number {
@@ -290,10 +294,21 @@ export function readAckLamport(store: Store, memberId: string): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+/** 红点确认的本地事件条数水位；比 lamport 可靠（不同节点的 lamport 可能交叉）。 */
+export function readAckEventCount(store: Store, memberId: string): number {
+  const raw = readMeta(store, ACK_COUNT_KEY(memberId));
+  const value = Number(raw ?? '');
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
 /** 进入工作台时调用：把红点确认水位推进到当前最新（只进不退）。 */
-export function ackCenter(store: Store, memberId: string, lamport: number): number {
+export function ackCenter(store: Store, memberId: string, lamport: number, eventCount?: number): number {
   const next = Math.max(readAckLamport(store, memberId), Math.max(0, Math.floor(lamport)));
   writeMeta(store, ACK_KEY(memberId), String(next));
+  if (eventCount !== undefined && Number.isFinite(eventCount)) {
+    const nextCount = Math.max(readAckEventCount(store, memberId), Math.max(0, Math.floor(eventCount)));
+    writeMeta(store, ACK_COUNT_KEY(memberId), String(nextCount));
+  }
   return next;
 }
 
@@ -499,6 +514,7 @@ export function buildCenter(deps: CenterDeps, memberId: string): CenterSnapshot 
   const events = deps.recentEvents(600);
   const seen = readSeenLamport(deps.store, memberId);
   const latestLamport = events.length === 0 ? 0 : Math.max(...events.map((event) => event.lamport));
+  const latestEventCount = project === null ? 0 : deps.store.eventCount(project.projectId);
 
   const presenceOf = (id: string): PresenceRow | undefined => presence.find((row) => row.memberId === id);
   const isOnline = (row: PresenceRow | undefined): boolean =>
@@ -579,10 +595,14 @@ export function buildCenter(deps: CenterDeps, memberId: string): CenterSnapshot 
     },
     messages: visible,
     unread,
-    hasNew: latestLamport > readAckLamport(deps.store, memberId),
+    hasNew:
+      latestLamport > readAckLamport(deps.store, memberId) ||
+      latestEventCount > readAckEventCount(deps.store, memberId),
     ackLamport: readAckLamport(deps.store, memberId),
+    ackEventCount: readAckEventCount(deps.store, memberId),
     seenLamport: seen,
     latestLamport,
+    latestEventCount,
   };
 }
 

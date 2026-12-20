@@ -507,8 +507,19 @@ export function createHttpServer(deps: HttpDeps): http.Server {
     if (method === 'POST' && pathname === '/api/center/ack') {
       const body = await readJson(req);
       const lamport = Number(body.lamport ?? 0);
-      const ack = ackCenter(deps.store, deps.config.memberId, Number.isFinite(lamport) ? lamport : 0);
-      sendJson(res, 200, { ok: true, ackLamport: ack });
+      const state = deps.state();
+      // 兼容旧工作台（只带 lamport）：事件条数水位用"确认时的当前条数"补齐，
+      // 否则旧客户端确认后红点会因 ackEventCount 仍为 0 而一直亮着。
+      const currentCount = state.projectId === null ? 0 : deps.store.eventCount(state.projectId);
+      const parsedCount = Number(body.eventCount ?? currentCount);
+      const eventCount = Number.isFinite(parsedCount) ? parsedCount : currentCount;
+      const ack = ackCenter(
+        deps.store,
+        deps.config.memberId,
+        Number.isFinite(lamport) ? lamport : 0,
+        eventCount,
+      );
+      sendJson(res, 200, { ok: true, ackLamport: ack, ackEventCount: eventCount });
       return;
     }
 
@@ -720,7 +731,9 @@ export function createHttpServer(deps: HttpDeps): http.Server {
 
     const send = (event: TeamEvent): void => {
       try {
-        res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        // 必须是不带 `event:` 的默认 message 事件：工作台用 EventSource.onmessage 监听。
+        // 带上 `event: <type>` 会被浏览器派发成命名事件，onmessage 永远收不到（只能等轮询兜底）。
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
       } catch {
         // 客户端已断开
       }

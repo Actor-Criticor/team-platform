@@ -31,9 +31,9 @@ window.__ModuleLoader__.load({
     /** 宿主路由前缀。 */
     const API = '/team-platform/api';
     /** 列表页轮询间隔。别调太小：每次轮询都会打到 teamd，高频轮询等于给它加压。 */
-    const POLL_MS = 5000;
+    const POLL_MS = 3000;
     /** 面板版本：界面右上角显示，用来确认浏览器跑的是不是新包。 */
-    const VERSION = '0.4.1';
+    const VERSION = '0.4.2';
 
     /* ---------------------------- 诊断上报 ---------------------------- */
 
@@ -187,7 +187,7 @@ window.__ModuleLoader__.load({
     /* ------------------------------ 组件 ------------------------------ */
 
     /** 侧边栏红点：轮询 Host 的 /unread，hasNew=true 才亮（进入工作台即确认熄灭）。 */
-    const UNREAD_POLL_MS = 3000;
+    const UNREAD_POLL_MS = 2000;
     async function fetchUnread() {
       try {
         const response = await fetch(`${API}/unread`, { method: 'GET' });
@@ -258,7 +258,7 @@ window.__ModuleLoader__.load({
           }
         };
         attach();
-        const timer = setInterval(attach, 3000);
+        const timer = setInterval(attach, 2000);
         return () => {
           clearInterval(timer);
           try {

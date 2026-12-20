@@ -226,7 +226,10 @@ async function ackOnEnter(center) {
   if (center.hasNew !== true) return;
   ackLock = true;
   try {
-    await api('POST', '/api/center/ack', { lamport: center.latestLamport ?? 0 });
+    await api('POST', '/api/center/ack', {
+      lamport: center.latestLamport ?? 0,
+      eventCount: center.latestEventCount ?? 0,
+    });
     await loadCenter();
   } catch {
     // 确认失败不影响使用
@@ -1452,8 +1455,8 @@ document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
 void loadRepo();
 void refresh();
 connectStream();
-setInterval(() => void refresh(), 5000);
-setInterval(() => void loadLog(), 20000);
+setInterval(() => void refresh(), 3000);
+setInterval(() => void loadLog(), 10000);
 
 // 切回来（窗口重新获得焦点）时，把期间新到的消息也标记已读
 window.addEventListener('focus', () => {
@@ -1471,7 +1474,7 @@ function connectStream() {
     timer = setTimeout(() => {
       timer = null;
       void refresh();
-    }, 350);
+    }, 200);
   };
   source.onerror = () => {
     $('conn-dot').className = 'dot bad';

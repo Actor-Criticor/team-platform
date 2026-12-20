@@ -231,6 +231,14 @@ export function submitChanges(deps: HttpDeps, rawInput: unknown): Record<string,
   }) || `提交 ${count} 个文件`;
   const reviewerInput = requireStringArray(body.reviewers, '审批人', { maxItems: 5, maxLength: 200 });
   const reviewers = resolveReviewers(deps.store, state.projectId, reviewerInput);
+  // 明确指定了审批人却解析不到：绝不能静默按"无审批人"直接合入，否则提交人以为在等审批，
+  // 审批人却永远收不到卡片。让用户重新选（通常是队友还没同步到本机成员列表）。
+  if (reviewers.length === 0 && reviewerInput.some((item) => String(item ?? '').trim() !== '')) {
+    throw new SubmitError(
+      'BAD_REVIEWER',
+      '找不到指定的审批人（队友可能还没同步到本机），请刷新成员列表后重新选择',
+    );
+  }
   const outcome = state.submit.submit({
     paths: rawPaths,
     message,

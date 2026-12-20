@@ -115,6 +115,24 @@ test('快照读写与 latest 取最新', () => {
   assert.deepEqual(store.listSnapshots('p_abcd1234', 10).map((m) => m.snapshotId), [second.snapshotId, first.snapshotId]);
 });
 
+test('latestSnapshot 按主干叶子取：先插入最新快照、后补历史快照也不会拿错', () => {
+  const store = newStore();
+  const first = manifest({ snapshotId: '1'.repeat(64), createdAt: 100 });
+  const second = manifest({ snapshotId: '2'.repeat(64), createdAt: 200, parent: first.snapshotId });
+  const third = manifest({ snapshotId: '3'.repeat(64), createdAt: 300, parent: second.snapshotId });
+  // 加入快路径：最新先落库，历史快照后台补，插入顺序与创建顺序相反
+  store.putSnapshot('p_abcd1234', third);
+  store.putSnapshot('p_abcd1234', first);
+  assert.equal(store.latestSnapshot('p_abcd1234')?.snapshotId, third.snapshotId, '历史快照后插入不能顶掉主干头');
+
+  store.putSnapshot('p_abcd1234', second);
+  assert.equal(store.latestSnapshot('p_abcd1234')?.snapshotId, third.snapshotId);
+  assert.deepEqual(
+    store.listSnapshots('p_abcd1234', 10).map((m) => m.snapshotId),
+    [third.snapshotId, second.snapshotId, first.snapshotId],
+  );
+});
+
 test('工作副本条目增删改', () => {
   const store = newStore();
   const entry: WorkEntry = {

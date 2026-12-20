@@ -11,6 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  ackCenter,
   decideComputeRequest,
   foldCompute,
   markRead,
@@ -64,6 +65,7 @@ function makeCenterDeps(events: TeamEvent[] = []): { deps: CenterDeps; emitted: 
     ],
     listSubmissions: () => [],
     listConflicts: () => [],
+    eventCount: () => events.length,
     getSubmission: () => null,
     latestSnapshot: () => null,
     getProject: () => ({
@@ -200,6 +202,30 @@ test('已读水位只进不退', () => {
 });
 
 /* ----------------------------- 快照 ----------------------------- */
+
+test('红点确认按事件条数兜底：另一端 lamport 更低的新事件也不能漏红点', () => {
+  const events: TeamEvent[] = [
+    event(EV.MESSAGE_POSTED, { channel: 'human', kind: 'note', text: '第一条', refs: [], mention: ['m_a'] }, 100),
+  ];
+  const { deps } = makeCenterDeps(events);
+  deps.recentEvents = () => events;
+
+  assert.equal(buildCenter(deps, 'm_a').hasNew, true, '未确认过红点');
+  ackCenter(deps.store, 'm_a', 100, 1);
+  assert.equal(buildCenter(deps, 'm_a').hasNew, false, '确认后红点熄灭');
+
+  // 另一台机器时钟落后：新事件 lamport 只有 50，但仍是一条新消息
+  events.push(
+    event(EV.MESSAGE_POSTED, { channel: 'human', kind: 'note', text: '第二条', refs: [], mention: ['m_a'] }, 50),
+  );
+  const after = buildCenter(deps, 'm_a');
+  assert.equal(after.latestLamport, 100, 'lamport 最大值没有变化');
+  assert.equal(after.latestEventCount, 2);
+  assert.equal(after.hasNew, true, '事件条数增加必须点亮红点');
+
+  ackCenter(deps.store, 'm_a', 100, 2);
+  assert.equal(buildCenter(deps, 'm_a').hasNew, false);
+});
 
 test('buildCenter 产出顶部状态、成员列表与变更摘要', () => {
   const { deps } = makeCenterDeps();

@@ -35,6 +35,11 @@ export type SubmitServiceOptions = {
   memberId: string;
   displayName: string;
   log?: Logger;
+  /**
+   * 提交真正落入主干后，把新快照里本地缺失的文件补到工作副本。
+   * 审批人/冲突裁决人本机可能没有提交者的文件；不补的话基线推进后这些文件会被当成删除。
+   */
+  materialize?: () => void;
 };
 
 export type SubmitInput = {
@@ -83,6 +88,7 @@ export class SubmitService {
   private memberId: string;
   private displayName: string;
   private log: Logger;
+  private materialize: (() => void) | null;
   /**
    * 增删行统计的记忆表：键是 `baseHash|hash`。
    * 一张快照里成百上千个文件，不记忆的话每次读变更都要把内容从 CAS 拉出来再算 diff。
@@ -98,6 +104,7 @@ export class SubmitService {
     this.memberId = options.memberId;
     this.displayName = options.displayName;
     this.log = options.log ?? silentLogger();
+    this.materialize = options.materialize ?? null;
   }
 
   /* --------------------------- 提交主流程 --------------------------- */
@@ -776,11 +783,24 @@ export class SubmitService {
     return sealed;
   }
 
-  /** 提交成功后：基线推进到新快照，并重扫工作副本清掉已提交条目。 */
+  /**
+   * 提交成功后：先把新快照里本机缺失/未修改的文件同步出来，再决定基线是否推进。
+   * 如果本地还有未提交的修改（或删除），基线保持旧值，后续提交仍走三方合并/冲突，
+   * 不能因为一次审批就把本地改动变成"相对新基线"的改动而绕过冲突检测。
+   */
   private afterCommit(manifest: Manifest): void {
-    this.tracker.setBase(manifest);
     try {
-      this.tracker.refresh();
+      this.materialize?.();
+    } catch (error) {
+      this.log.warn('提交后落地新文件失败', { error: (error as Error).message });
+    }
+    try {
+      const changes = this.tracker.refresh();
+      if (changes.length === 0) {
+        this.tracker.setBase(manifest);
+      } else {
+        this.log.info('提交已入主干，但本地还有未提交修改；基线保持旧值', { changes: changes.length });
+      }
     } catch (error) {
       this.log.warn('提交后重扫失败', { error: (error as Error).message });
     }

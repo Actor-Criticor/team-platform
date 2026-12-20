@@ -173,7 +173,12 @@ export class WorkstateTracker {
       if (scan.has(key)) continue;
       const headEntry = headMap.get(key) ?? null;
       const baseEntry = baseMap.get(key) ?? null;
-      if (headEntry === null && baseEntry === null) {
+      // 只有"基线里有、主干里还有、本地没了"才算本地删除。
+      //  - 主干有、基线没有、本地没有：是还没「更新仓库」的新文件，不算删除；
+      //  - 主干和基线都没有：早就删了，不算变更；
+      //  - 主干已删除（head 没有）而基线有：远端删除，本地也没了，两边一致，不算变更。
+      // 否则收到别人的新快照后，待提交列表会凭空多出删除项，一提交就把队友刚合入的文件删掉。
+      if (baseEntry === null || headEntry === null) {
         if (existing.has(key)) this.store.deleteWorkEntry(this.projectId, relPath);
         continue;
       }

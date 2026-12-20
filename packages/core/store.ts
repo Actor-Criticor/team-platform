@@ -220,9 +220,24 @@ export class SqliteStore implements Store {
     };
   }
 
+  /**
+   * 主干头快照：没有子快照的那个叶子。
+   *
+   * 不能按插入顺序（seq）取最新：加入快路径会**先拉最新快照、再后台补历史快照**，
+   * 历史快照后插入会导致 seq 更大；按 seq 取会把旧快照误当成主干头，
+   * 新成员落地文件、基线、审批合并都会拿错版本。
+   * 链不完整时可能出现多个叶子，用 createdAt 兜底（同一时刻再比 seq）。
+   */
   latestSnapshot(projectId: string): Manifest | null {
     const row = this.db
-      .prepare('SELECT snapshotId FROM snapshots WHERE projectId = ? ORDER BY seq DESC LIMIT 1')
+      .prepare(
+        `SELECT s.snapshotId FROM snapshots s
+         WHERE s.projectId = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM snapshots c WHERE c.projectId = s.projectId AND c.parent = s.snapshotId
+           )
+         ORDER BY s.createdAt DESC, s.seq DESC LIMIT 1`,
+      )
       .get(projectId) as { snapshotId?: string } | undefined;
     if (row?.snapshotId === undefined) return null;
     return this.getSnapshot(projectId, row.snapshotId);
@@ -230,7 +245,7 @@ export class SqliteStore implements Store {
 
   listSnapshots(projectId: string, limit: number): Manifest[] {
     const rows = this.db
-      .prepare('SELECT snapshotId FROM snapshots WHERE projectId = ? ORDER BY seq DESC LIMIT ?')
+      .prepare('SELECT snapshotId FROM snapshots WHERE projectId = ? ORDER BY createdAt DESC, seq DESC LIMIT ?')
       .all(projectId, Math.max(1, Math.floor(limit))) as { snapshotId: string }[];
     return rows
       .map((row) => this.getSnapshot(projectId, row.snapshotId))
