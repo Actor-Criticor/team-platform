@@ -37,7 +37,7 @@ npm test                       # 全量测试
 
 ### 方式一：DSH 插件界面填 GitHub 地址（对方能访问 GitHub）
 
-本插件单独发布在公开仓库 [dsh-plugin-team-platform](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，当前 `main` 就是 v0.4.2（commit `7fef67f`）。
+本插件单独发布在公开仓库 [dsh-plugin-team-platform](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，当前 `main` 就是 v0.4.2（发布提交 `7fef67f`）。
 
 1. 打开 DSH 的插件页 → 点「添加插件」。
 2. 输入：`https://github.com/Actor-Criticor/dsh-plugin-team-platform`
