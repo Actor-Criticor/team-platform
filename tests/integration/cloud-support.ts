@@ -14,7 +14,7 @@ import type { AddressInfo } from 'node:net';
 export type MockCloud = {
   apiBase: string;
   files: Map<string, Buffer>;
-  commits: Array<{ sha: string; message: string; paths: string[] }>;
+  commits: Array<{ sha: string; message: string; paths: string[]; createdAt: number }>;
   requests: { count: number };
   /** 预置一个文件（不经过 API，直接写入内存仓库 + 一条提交记录）。 */
   seed(path: string, data: Buffer | string, message?: string): void;
@@ -33,7 +33,7 @@ export async function createMockCloud(
   let failWrites = options.failWrites ?? 0;
   let conflictWrites = options.conflictWrites ?? 0;
   const files = new Map<string, Buffer>();
-  const commits: Array<{ sha: string; message: string; paths: string[] }> = [];
+  const commits: Array<{ sha: string; message: string; paths: string[]; createdAt: number }> = [];
   const requests = { count: 0 };
   let seq = 0;
   // 与真实 Gitee/Git 一样：文件 sha 由内容决定（同一内容反复读到的 sha 相同）
@@ -41,7 +41,11 @@ export async function createMockCloud(
 
   const sendJson = (res: http.ServerResponse, status: number, body: unknown): void => {
     const text = JSON.stringify(body);
-    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) });
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': Buffer.byteLength(text),
+      date: new Date().toUTCString(),
+    });
     res.end(text);
   };
 
@@ -77,7 +81,14 @@ export async function createMockCloud(
         sendJson(
           res,
           200,
-          slice.map((commit) => ({ sha: commit.sha, commit: { message: commit.message } })),
+          slice.map((commit) => ({
+            sha: commit.sha,
+            commit: {
+              message: commit.message,
+              author: { date: new Date(commit.createdAt).toISOString() },
+              committer: { date: new Date(commit.createdAt).toISOString() },
+            },
+          })),
         );
         return;
       }
@@ -154,6 +165,7 @@ export async function createMockCloud(
             sha: `c${seq.toString(16).padStart(8, '0')}`,
             message: String(body.message ?? ''),
             paths: [filePath],
+            createdAt: Date.now(),
           });
           sendJson(res, method === 'POST' ? 201 : 200, { content: { sha: shaOf(data), path: filePath } });
           return;
@@ -178,7 +190,7 @@ export async function createMockCloud(
     seed(filePath: string, data: Buffer | string, message = `seed:${filePath}`) {
       files.set(filePath, Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'));
       seq += 1;
-      commits.unshift({ sha: `s${seq.toString(16).padStart(8, '0')}`, message, paths: [filePath] });
+      commits.unshift({ sha: `s${seq.toString(16).padStart(8, '0')}`, message, paths: [filePath], createdAt: Date.now() });
     },
     async stop() {
       server.closeAllConnections?.();

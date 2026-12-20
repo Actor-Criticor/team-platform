@@ -1033,12 +1033,25 @@ export class CloudSyncClient implements SyncEngine {
       try {
         const row = JSON.parse(data.toString('utf8')) as PresenceRow;
         if (!isRecord(row) || row.memberId !== memberId || typeof row.lastSeen !== 'number') continue;
+        /**
+         * 在线判定不能直接用成员机器写入的 `lastSeen`：两端系统时钟可能差几分钟（实测 2 分钟），
+         * 会把活着的成员误判离线。这里用 Gitee 服务端的时间：
+         *   提交年龄 = 本次响应的服务端时间（Date 头）− 提交时间
+         *   本机看到的最后活动 = 本机 now − 提交年龄
+         * 这样 `now - lastSeen` 与两台机器的时钟都无关；重连后看到旧心跳也会正确判离线。
+         */
+        const localNow = this.now();
+        const serverNow = commit.serverAt ?? localNow;
+        const ageMs =
+          typeof commit.createdAt === 'number' && Number.isFinite(commit.createdAt)
+            ? Math.max(0, serverNow - commit.createdAt)
+            : 0;
         this.store.setPresence({
           memberId: row.memberId,
           projectId: this.options.projectId,
           state: row.state === 'away' || row.state === 'busy' ? row.state : 'present',
           connection: row.connection === 'connected' ? 'connected' : 'disconnected',
-          lastSeen: row.lastSeen,
+          lastSeen: localNow - ageMs,
         });
         this.presenceShas.set(memberId, commit.sha);
       } catch {

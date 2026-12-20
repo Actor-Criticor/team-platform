@@ -22,7 +22,14 @@ export type CloudRepoOptions = {
   retryBaseMs?: number;
 };
 
-export type CloudCommit = { sha: string; message: string };
+export type CloudCommit = {
+  sha: string;
+  message: string;
+  /** 提交时间（Gitee 服务端给的 ISO 时间解析结果）；用于在线判定，避免依赖成员机器时钟 */
+  createdAt?: number;
+  /** 本次响应时 Gitee 服务端的当前时间（HTTP Date 头）；与 createdAt 一起算提交年龄 */
+  serverAt?: number;
+};
 export type CloudRepoProbe = { branch: string; defaultBranch: string; webUrl: string };
 export type CloudRepoDescriptor = Pick<CloudSettings, 'provider' | 'owner' | 'repo' | 'branch' | 'apiBase'>;
 
@@ -36,7 +43,7 @@ export class CloudRepoError extends Error {
 }
 
 const GITEE_API_BASE = 'https://gitee.com/api/v5';
-const USER_AGENT = 'team-platform/0.4.4';
+const USER_AGENT = 'team-platform/0.4.5';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -222,11 +229,32 @@ export class CloudRepo {
       try {
         const res = await this.request('GET', route, { timeoutMs: 30_000 });
         if (res.status === 200) {
+          const dateHeader = Date.parse(res.headers.get('date') ?? '');
+          const serverAt = Number.isFinite(dateHeader) ? dateHeader : undefined;
           const data = (await res.json()) as unknown;
           if (!Array.isArray(data)) return [];
           return data.map((item) => {
-            const row = item as { sha?: unknown; commit?: { message?: unknown } };
-            return { sha: String(row.sha ?? ''), message: String(row.commit?.message ?? '') };
+            const row = item as {
+              sha?: unknown;
+              commit?: {
+                message?: unknown;
+                author?: { date?: unknown };
+                committer?: { date?: unknown };
+              };
+            };
+            const dateText =
+              typeof row.commit?.committer?.date === 'string'
+                ? row.commit.committer.date
+                : typeof row.commit?.author?.date === 'string'
+                  ? row.commit.author.date
+                  : '';
+            const createdAt = Date.parse(dateText);
+            return {
+              sha: String(row.sha ?? ''),
+              message: String(row.commit?.message ?? ''),
+              ...(Number.isFinite(createdAt) ? { createdAt } : {}),
+              ...(serverAt === undefined ? {} : { serverAt }),
+            };
           });
         }
         if (res.status === 404) {
