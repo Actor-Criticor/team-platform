@@ -37,13 +37,13 @@ npm test                       # 全量测试
 
 ### 方式一：DSH 插件界面填 GitHub 地址（对方能访问 GitHub）
 
-本插件单独发布在公开仓库 [dsh-plugin-team-platform](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，当前 `main` 就是 v0.4.2（发布提交 `7fef67f`）。
+本插件单独发布在公开仓库 [dsh-plugin-team-platform](https://github.com/Actor-Criticor/dsh-plugin-team-platform)，当前 `main` 就是 v0.4.3（发布提交 `8e688ed`）。
 
 1. 打开 DSH 的插件页 → 点「添加插件」。
 2. 输入：`https://github.com/Actor-Criticor/dsh-plugin-team-platform`
 3. 点安装，完成后**重启 DSH**。左侧会出现「团队」图标。
 
-> 想锁死版本可填带 commit 的写法（界面支持 GitHub 地址规格）：`github:Actor-Criticor/dsh-plugin-team-platform#7fef67ff353c9d44ae56ae6d45fb737d223bc0d1`；若界面不接受就填普通地址。
+> 想锁死版本可填带 commit 的写法（界面支持 GitHub 地址规格）：`github:Actor-Criticor/dsh-plugin-team-platform#8e688ed888395943868c550b0ad4a628f4eab7a4`；若界面不接受就填普通地址。
 > 此方式与「安装源」无关，对方机器要能连 `github.com`，且 **pnpm 解析 git 依赖需要本机装有 `git`**；没有 git 或连不上 GitHub 时用下面的 tgz 直链。
 
 ### 方式一 B：DSH 插件界面填 tgz 直链（不用装 git）
@@ -51,12 +51,12 @@ npm test                       # 全量测试
 在 DSH 插件页「添加插件」直接填这个地址（已实测可下载，约 201KB）：
 
 ```
-https://cdn.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@7fef67ff353c9d44ae56ae6d45fb737d223bc0d1/dsh-plugin-team-platform-0.4.2.tgz
+https://cdn.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@8e688ed888395943868c550b0ad4a628f4eab7a4/dsh-plugin-team-platform-0.4.3.tgz
 ```
 
 点安装 → 重启 DSH。这条**只走 HTTPS 下载，不需要 git**，但本机仍要有 pnpm；如果 `cdn.jsdelivr.net` 连不上（远程主机强迫关闭连接），把域名换成下面任意一个（同一个文件）：
 
-- `https://fastly.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@7fef67ff353c9d44ae56ae6d45fb737d223bc0d1/dsh-plugin-team-platform-0.4.2.tgz`
+- `https://fastly.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@8e688ed888395943868c550b0ad4a628f4eab7a4/dsh-plugin-team-platform-0.4.3.tgz`
 - `https://gcore.jsdelivr.net/gh/...`（路径同上）
 - `https://testingcf.jsdelivr.net/gh/...`（路径同上）
 - `https://jsd.onmicrosoft.cn/gh/...`（路径同上）
@@ -65,7 +65,7 @@ https://cdn.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@7fef67ff353c
 
 ### 方式二：发本地包（GitHub 慢或不通时最稳）
 
-把 `dist/dsh-plugin-team-platform-0.4.2.zip` 发给对方（或 `dist/dsh-plugin-team-platform-0.4.2.tgz`）：
+把 `dist/dsh-plugin-team-platform-0.4.3.zip` 发给对方（或 `dist/dsh-plugin-team-platform-0.4.3.tgz`）：
 
 - **zip**：对方解压 → DSH 插件页「添加插件」→ 填**解压目录的绝对路径**（目录里要有 `package.json`）→ 安装 → 重启 DSH。
 - **tgz**：解压后填 `package` 目录的绝对路径；或直接把 tgz 的绝对路径填进「添加插件」输入框。
@@ -73,15 +73,15 @@ https://cdn.jsdelivr.net/gh/Actor-Criticor/dsh-plugin-team-platform@7fef67ff353c
 
 ```bash
 # Windows（路径换成实际位置）
-dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.4.2.tgz
+dsh plugin --profile web add file:D:\path\to\dsh-plugin-team-platform-0.4.3.tgz
 
 # macOS / Linux
-dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.4.2.tgz
+dsh plugin --profile web add file:/path/to/dsh-plugin-team-platform-0.4.3.tgz
 ```
 
 然后**重启 DSH**，左侧会出现「团队」图标。点开 → 选择/打开工作区 → 打开二级开关即可（首次会让你发起组队或粘贴邀请包）。
 
-> **已装过旧版（0.3.x / 0.4.0 / 0.4.1）**：DSH 不会自动升级。**所有成员统一升级到 0.4.2**：0.4.0 有「0 字节文件导致团队仓库上传卡住、队友收不到审批」；0.4.1 还有事件倒序/SSE 不触发/审批后假删除/更新仓库不更新已有文件/红点漏亮等问题（详见 `docs/change-requests/CR-007-sync-audit-0.4.2.md`）。建议先关闭 DSH（旧 teamd 进程会占用插件目录），再用命令行 `dsh plugin --profile web add github:Actor-Criticor/dsh-plugin-team-platform#7fef67ff353c9d44ae56ae6d45fb737d223bc0d1` 或 `file:...\dsh-plugin-team-platform-0.4.2.tgz` 覆盖安装，然后重新打开 DSH；或在插件页卸载旧版后重装（若提示「文件被占用」，就改用命令行并先关 DSH）。
+> **已装过旧版（0.3.x / 0.4.0 / 0.4.1 / 0.4.2）**：DSH 不会自动升级。**所有成员统一升级到 0.4.3**：0.4.0 有「0 字节文件导致团队仓库上传卡住、队友收不到审批」；0.4.1/0.4.2 还有事件倒序、SSE 不触发、审批后假删除、更新仓库不更新已有文件、红点漏亮等问题（详见 `docs/change-requests/CR-007-sync-audit-0.4.2.md`）；0.4.2 及之前恢复旧会话时 AI 拿不到身份卡和 `team_*` 工具（0.4.3 修复，见 `docs/change-requests/CR-008-resumed-session-injection-0.4.3.md`）。建议先关闭 DSH（旧 teamd 进程会占用插件目录），再用命令行 `dsh plugin --profile web add github:Actor-Criticor/dsh-plugin-team-platform#8e688ed888395943868c550b0ad4a628f4eab7a4` 或 `file:...\dsh-plugin-team-platform-0.4.3.tgz` 覆盖安装，然后重新打开 DSH；或在插件页卸载旧版后重装（若提示「文件被占用」，就改用命令行并先关 DSH）。
 >
 > **npm 包名**：目前**没有发布到 npm**（`dsh-plugin-team-platform` 在 npm 上 404），所以不能只填包名；包名安装要等以后发布。
 
