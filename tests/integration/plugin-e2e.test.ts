@@ -158,6 +158,19 @@ test('团队工作区 + teamd 在线 ⇒ 注入身份卡且注册齐七个工具
     ];
     assert.deepEqual([...tools].sort(), expected);
 
+    // 1b) 恢复/压缩后新建的 agent 也必须重新注入：
+    // DSH 的 runtime context 按 agent 注册；旧会话恢复时若跳过，会永远拿不到身份卡与工具。
+    for (const source of ['resume', 'compact'] as const) {
+      const resumedCards: string[] = [];
+      const resumedTools: string[] = [];
+      const resumedAgent = makeAgent(workspace, resumedCards, resumedTools);
+      await host.emit('agent/created', { agent: resumedAgent, source });
+      assert.equal(resumedCards.length, 1, `${source} 会话应注入身份卡`);
+      assert.deepEqual([...resumedTools].sort(), expected, `${source} 会话应注册齐 team_* 工具`);
+      await host.emit('agent/disposed', { agent: resumedAgent });
+      assert.deepEqual(resumedTools, [], `${source} 会话结束后应撤掉工具`);
+    }
+
     // 2) 别的目录里的会话：完全干净
     const otherCards: string[] = [];
     const otherTools: string[] = [];

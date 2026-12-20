@@ -53,7 +53,7 @@ import { exists, probeTeamd, requestJson, appendLine, readTailLines } from './li
 export const name = 'team-platform';
 
 /** 插件版本；浏览器面板会显示它，用来确认"看到的是不是新包"。 */
-export const PLUGIN_VERSION = '0.4.2';
+export const PLUGIN_VERSION = '0.4.3';
 
 /** 需要的服务。`tools` 用来做作用域注册；缺了就不激活。 */
 export const inject = ['systemPrompt', 'tools'];
@@ -111,8 +111,13 @@ const DEFAULT_CONFIG = {
 /** 向上找团队工作区时最多爬几层，防止在超深目录里无谓遍历。 */
 const MAX_WALK_UP = 8;
 
-/** 被注入 `resume` / `compact` 时会重复，跳过这两类来源。 */
-const SKIP_SOURCES = new Set(['resume', 'compact']);
+/**
+ * `agent/created` 的 source 有 startup / resume / clear / compact。
+ * 以前这里跳过 resume/compact，怕身份卡重复；但 DSH 的 runtime context 是**按 agent 注册**的
+ * （新 agent 必须重新安装），跳过会导致：旧会话（建会话时团队开关还没开/插件还没装）
+ * 恢复后永远拿不到身份卡和 team_* 工具，表现为"AI 不知道有这个平台"。
+ * 现在所有来源都安装；重复时由 DSH 的 runtime-context 快照机制处理。
+ */
 
 /** 一轮采集到的最少字符数，太短不值得进台账。 */
 const MIN_CAPTURE_CHARS = 20;
@@ -481,6 +486,11 @@ export function apply(ctx, rawConfig) {
               workbenchUrl: `http://127.0.0.1:${snapshot.port}/`,
             },
       workspaces,
+      /** 当前已接入的会话（排障用：applied=true 才表示身份卡 + team_* 工具装上了） */
+      sessions: [...live.values()].map((entry) => ({
+        workspaceDir: entry.workspaceDir,
+        applied: entry.applied,
+      })),
       error: lastError,
     };
   }
@@ -649,12 +659,11 @@ export function apply(ctx, rawConfig) {
     }
   });
 
-  ctx.on('agent/created', async ({ agent, source }) => {
+  ctx.on('agent/created', async ({ agent }) => {
     const sessionId = agent?.session?.id;
     if (sessionId === undefined) return;
     buffers.delete(sessionId);
     live.set(sessionId, { agent, workspaceDir: null, disposers: [], applied: false });
-    if (SKIP_SOURCES.has(source)) return;
     await waitResumeBriefly();
     await applyToAgent(agent);
   });
