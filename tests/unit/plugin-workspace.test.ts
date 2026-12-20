@@ -158,6 +158,27 @@ test('卡片整体包在 team-context 里，没有项目时不注入', () => {
   assert.match(card, /有 2 条未读/);
 });
 
+test('身份卡会列出待处理的算力征集，并提示先问主人再 team_compute_decide', () => {
+  const card = formatSessionCard(
+    '正文',
+    {
+      text: '',
+      compute: {
+        pending: 1,
+        requests: [
+          { requestId: 'cr_test1', fromName: '甲', cpu: 2, memoryMb: 1024, purpose: '跑仿真' },
+        ],
+      },
+    },
+    2000,
+  );
+  assert.match(card, /算力征集/);
+  assert.match(card, /cr_test1/);
+  assert.match(card, /跑仿真/);
+  assert.match(card, /team_compute_decide/);
+  assert.match(card, /先问主人/);
+});
+
 test('卡片超预算会被截断但仍然闭合标签', () => {
   const card = formatSessionCard('x'.repeat(5000), null, 300);
   assert.ok(card.length <= 300);
@@ -169,6 +190,7 @@ test('工具定义齐全：名字、必填参数、输出渲染都对', () => {
   const tools = createTeamTools({ endpoint: 'http://127.0.0.1:7788' });
   const names = tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
+    'team_compute_decide',
     'team_compute_request',
     'team_conflict_preview',
     'team_conflict_resolve',

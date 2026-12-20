@@ -145,6 +145,7 @@ test('团队工作区 + teamd 在线 ⇒ 注入身份卡且注册齐七个工具
     assert.match(cards[0]!, /张三/, '卡片里应有自己的显示名');
 
     const expected = [
+      'team_compute_decide',
       'team_compute_request',
       'team_conflict_preview',
       'team_conflict_resolve',
@@ -186,13 +187,13 @@ test('团队工作区 + teamd 在线 ⇒ 注入身份卡且注册齐七个工具
     const disposeTools: string[] = [];
     const sessionAgent = makeAgent(workspace, disposeCards, disposeTools);
     await host.emit('agent/created', { agent: sessionAgent, source: 'startup' });
-    assert.equal(disposeTools.length, 10);
+    assert.equal(disposeTools.length, 11);
     await host.emit('agent/disposed', { agent: sessionAgent });
     assert.deepEqual(disposeTools, []);
     assert.deepEqual(disposeCards, []);
 
     // 4) 插件卸载要撤掉所有活着的会话能力，不留悬挂注册或泄漏的子进程
-    assert.equal(tools.length, 10, '卸载前第一个会话应还挂着 10 个工具');
+    assert.equal(tools.length, 11, '卸载前第一个会话应还挂着 11 个工具');
     host.unload();
     assert.deepEqual(tools, [], '插件卸载后应撤掉所有会话的工具');
   } finally {

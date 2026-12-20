@@ -33,6 +33,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 
 import {
   disableWorkspace,
@@ -42,7 +43,7 @@ import {
   readProjectBinding,
   workspaceIsActive,
 } from './lib/binding.js';
-import { buildIdentityCard, formatSessionCard } from './lib/card.js';
+import { buildComputeNotice, buildIdentityCard, formatSessionCard } from './lib/card.js';
 import { registerRoutes } from './lib/routes.js';
 import { HubSupervisor } from './lib/hub.js';
 import { TeamdSupervisor } from './lib/teamd.js';
@@ -53,7 +54,7 @@ import { exists, probeTeamd, requestJson, appendLine, readTailLines } from './li
 export const name = 'team-platform';
 
 /** 插件版本；浏览器面板会显示它，用来确认"看到的是不是新包"。 */
-export const PLUGIN_VERSION = '0.4.3';
+export const PLUGIN_VERSION = '0.4.4';
 
 /** 需要的服务。`tools` 用来做作用域注册；缺了就不激活。 */
 export const inject = ['systemPrompt', 'tools'];
@@ -222,6 +223,8 @@ export function apply(ctx, rawConfig) {
 
   /** 活着且被接入的会话：sessionId → { agent, workspaceDir, disposers, applied } */
   const live = new Map();
+  /** 已通过会话通知/身份卡告诉过 AI 的算力征集：sessionId → Set<requestId> */
+  const computeNotified = new Map();
   /** 每轮采集缓冲：sessionId → { user[], assistant[] } */
   const buffers = new Map();
   /** 浏览器侧最近上报的诊断事件（面板可见 + 落盘）。 */
@@ -385,6 +388,17 @@ export function apply(ctx, rawConfig) {
         toolNames: tools.map((tool) => tool.name),
       });
       card = formatSessionCard(identity, inbox, Number(config.maxCardChars) || DEFAULT_CONFIG.maxCardChars);
+      // 身份卡里已经写明待处理的算力征集；记下来，避免同一个请求再被异步通知重复注入
+      if (Array.isArray(inbox?.compute?.requests)) {
+        let seen = computeNotified.get(sessionId);
+        if (seen === undefined) {
+          seen = new Set();
+          computeNotified.set(sessionId, seen);
+        }
+        for (const request of inbox.compute.requests) {
+          if (typeof request?.requestId === 'string') seen.add(request.requestId);
+        }
+      }
     } catch (error) {
       warn('card-fetch-failed', { error: String(error?.message ?? error) });
     }
@@ -421,6 +435,58 @@ export function apply(ctx, rawConfig) {
         await applyToAgent(entry.agent);
       } catch (error) {
         warn('sync-agent-failed', { error: String(error?.message ?? error) });
+      }
+    }
+  }
+
+  /**
+   * 把新到的算力征集递到正在运行的 team 会话里。
+   *
+   * 只调用 `agent.inject()`（不唤醒）：会话空闲时它会在下一次主人发消息/恢复时进入模型上下文；
+   * 绝不替用户自动开一轮模型调用。没有正在运行的 team 会话时不会发生任何事——请求仍留在
+   * teamd 消息中心，等主人开工作台或在下次新会话的身份卡里出现。
+   */
+  async function notifyComputeRequests() {
+    if (live.size === 0) return;
+    const snapshot = supervisor.snapshot();
+    if (!snapshot.running || snapshot.workspaceDir === null) return;
+    let center = null;
+    try {
+      center = await requestJson(endpoint, '/api/center', { timeoutMs: 2500 });
+    } catch {
+      return;
+    }
+    const requests = Array.isArray(center?.compute?.requestsForMe)
+      ? center.compute.requestsForMe.filter((item) => item?.status === 'pending')
+      : [];
+    if (requests.length === 0) return;
+    for (const [sessionId, entry] of live) {
+      if (entry.applied !== true || entry.workspaceDir === null) continue;
+      if (!samePath(entry.workspaceDir, snapshot.workspaceDir)) continue;
+      if (typeof entry.agent?.inject !== 'function') continue;
+      let seen = computeNotified.get(sessionId);
+      if (seen === undefined) {
+        seen = new Set();
+        computeNotified.set(sessionId, seen);
+      }
+      for (const request of requests) {
+        if (typeof request.requestId !== 'string' || seen.has(request.requestId)) continue;
+        try {
+          const notice = buildComputeNotice(request);
+          entry.agent.inject({
+            id: randomUUID(),
+            role: 'user',
+            content: [{ type: 'text', text: notice }],
+            source: {
+              kind: 'runtime-context',
+              form: 'snapshot',
+              sections: [{ name: 'team-platform:compute-request', text: notice }],
+            },
+          });
+          seen.add(request.requestId);
+        } catch (error) {
+          warn('compute-notify-failed', { error: String(error?.message ?? error) });
+        }
       }
     }
   }
@@ -676,6 +742,7 @@ export function apply(ctx, rawConfig) {
     const sessionId = agent?.session?.id;
     if (sessionId === undefined) return;
     buffers.delete(sessionId);
+    computeNotified.delete(sessionId);
     const entry = live.get(sessionId);
     teardown(entry);
     live.delete(sessionId);
@@ -739,10 +806,18 @@ export function apply(ctx, rawConfig) {
 
   // Cordis 的清理走 effect 返回的 disposer，**没有 `dispose` 事件**。
   // 早期版本写 `ctx.on('dispose')`，那个回调永远不会触发，teamd 子进程会泄漏。
+  // 算力征集到达时递到正在运行的 team 会话；只 inject 不唤醒（不自动消耗模型调用）
+  const computeNotifyTimer = setInterval(() => {
+    void notifyComputeRequests().catch(() => undefined);
+  }, 4000);
+  if (typeof computeNotifyTimer.unref === 'function') computeNotifyTimer.unref();
+
   const cleanup = () => {
+    clearInterval(computeNotifyTimer);
     for (const entry of live.values()) teardown(entry);
     live.clear();
     buffers.clear();
+    computeNotified.clear();
     void supervisor.stop();
     void hub.stop();
   };

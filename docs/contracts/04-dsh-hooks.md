@@ -3,7 +3,8 @@
 平台与 DSH 有四个接触面，都不含模型调用：
 
 1. **注入**：`agent/created` 时把身份卡写进**该 agent 自己的** `systemPrompt`。
-2. **工具**：同一时刻把七个 `team_*` 工具注册进**该 agent 自己的** `tools` 作用域。
+2. **工具**：同一时刻把十一个 `team_*` 工具注册进**该 agent 自己的** `tools` 作用域。
+   - 算力征集到达时，插件还会对**正在运行的 team 会话**调用 `agent.inject()`（只注入上下文、不唤醒模型）；新会话/恢复会话由身份卡与 `team_inbox.compute` 兜底（v0.4.4）。
 3. **采集**：`session/event` 缓冲一轮对话，`agent/turn-stopping` 时调 teamd 的规则分类器写台账。
 4. **面板**：左侧「团队」面板通过两条 Host 路由控制 teamd 启停、读团队状态。
 

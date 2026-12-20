@@ -40,6 +40,7 @@ export const AGENT_ACTIONS = [
   'remind',
   'ledger_append',
   'compute_request',
+  'compute_decide',
   'compute_jobs',
   'conflict_preview',
   'conflict_delegate',
@@ -59,6 +60,7 @@ const ALLOWED_PARAMS: Record<AgentAction, readonly string[]> = {
   remind: ['submissionId'],
   ledger_append: ['kind', 'body', 'refs', 'supersedes'],
   compute_request: ['cpu', 'memoryMb', 'purpose', 'to'],
+  compute_decide: ['requestId', 'accept', 'minutes'],
   compute_jobs: [],
   conflict_preview: ['conflictId'],
   conflict_delegate: ['conflictId'],
@@ -119,6 +121,8 @@ export async function handleAgentRequest(deps: HttpDeps, rawBody: unknown): Prom
         return { status: 200, body: ledgerAppend(deps, params) };
       case 'compute_request':
         return { status: 200, body: requestCompute(deps, params) };
+      case 'compute_decide':
+        return { status: 200, body: decideCompute(deps, params) };
       case 'compute_jobs':
         return { status: 200, body: computeJobsView(deps) };
       case 'conflict_preview': {

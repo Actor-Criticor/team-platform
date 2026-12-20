@@ -36,7 +36,7 @@ export class CloudRepoError extends Error {
 }
 
 const GITEE_API_BASE = 'https://gitee.com/api/v5';
-const USER_AGENT = 'team-platform/0.4.3';
+const USER_AGENT = 'team-platform/0.4.4';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

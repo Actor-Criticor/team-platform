@@ -90,7 +90,7 @@ export function createTeamTools(options) {
 
     defineTool({
       name: `${NS}_inbox`,
-      description: '查看离开期间积压的待办摘要：消息、审批请求、冲突数量。',
+      description: '查看离开期间积压的待办摘要：消息、审批请求、冲突数量，以及等你处理的算力征集（compute.requests）。',
       async run() {
         return agent('inbox');
       },
@@ -211,6 +211,36 @@ export function createTeamTools(options) {
         const params = { cpu, memoryMb, purpose };
         if (typeof args.to === 'string' && args.to.trim() !== '') params.to = args.to.trim();
         return agent('compute_request', params);
+      },
+    }),
+
+    defineTool({
+      name: `${NS}_compute_decide`,
+      description:
+        '处理队友发来的算力征集：同意（accept=true，必须给 minutes 借出时长）或拒绝（accept=false）。**必须先让主人明确决定借不借、借多久**，不能替主人自动同意；收到征集通知或 team_inbox.compute 有 pending 时，把请求内容告诉主人并询问。',
+      parameters: {
+        type: 'object',
+        properties: {
+          requestId: { type: 'string', description: '算力征集 id（cr_ 前缀）' },
+          accept: { type: 'boolean', description: 'true=同意借出，false=拒绝' },
+          minutes: { type: 'number', description: '借出时长（分钟，1–1440）；accept=true 时必填' },
+        },
+        required: ['requestId', 'accept'],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const requestId = String(args.requestId ?? '').trim();
+        if (requestId === '') throw new Error('requestId 不能为空');
+        if (typeof args.accept !== 'boolean') throw new Error('accept 必须是 true 或 false');
+        const params = { requestId, accept: args.accept };
+        if (args.accept === true) {
+          const minutes = Number(args.minutes);
+          if (!Number.isFinite(minutes) || minutes <= 0) throw new Error('同意借出必须填写 minutes（分钟）');
+          params.minutes = minutes;
+        } else if (args.minutes !== undefined) {
+          params.minutes = Number(args.minutes);
+        }
+        return agent('compute_decide', params);
       },
     }),
 

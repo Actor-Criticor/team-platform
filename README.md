@@ -153,7 +153,7 @@ plugin/       DSH 插件（独立包，零依赖）
   index.js         编排：会话归属判定 → 注入身份卡 + 注册原生工具；面板开关
   lib/binding.js   .team/enabled 与 .team/project.json 的判定
   lib/teamd.js     teamd 进程启停与接管
-  lib/tools.js     七个 team_* 原生工具（作用域注册，不是 MCP）
+  lib/tools.js     十一个 team_* 原生工具（作用域注册，不是 MCP；含算力发起/决策）
   lib/card.js      身份卡构造与转义
   lib/routes.js    面板用的两条 Host 路由
   client.js        手写浏览器 bundle：左侧「团队」面板 + 工作台 iframe
